@@ -1,0 +1,28 @@
+# Apply after the Messaging App's compose.monitoring.yaml.
+# Compose resolves relative paths from the first Compose file.
+services:
+  prometheus:
+    volumes:
+      - ../opspilot/deploy/monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+
+  alertmanager:
+    image: prom/alertmanager:v0.28.1
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      - --storage.path=/alertmanager
+    volumes:
+      - ../opspilot/deploy/monitoring/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+    secrets: [webhook_secret]
+    networks: [monitoring]
+
+  opspilot:
+    build:
+      context: ../opspilot
+    secrets: [webhook_secret]
+    environment:
+      ALERTMANAGER_WEBHOOK_SECRET_FILE: /run/secrets/webhook_secret
+    networks: [monitoring]
+
+secrets:
+  webhook_secret:
+    file: ../opspilot/.webhook-secret
