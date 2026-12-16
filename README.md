@@ -1,48 +1,95 @@
 # OpsPilot
 
-OpsPilot receives monitoring alerts from the Messaging App. The first slice
-routes Prometheus alerts through Alertmanager to an authenticated FastAPI
-receiver. Incident storage and investigations are scheduled for M2.
+OpsPilot investigates Messaging App alerts using read-only telemetry. The
+dashboard links each supported diagnosis to its tool results and escalates
+incidents with insufficient evidence.
 
-## Run the local demo
-
-Keep the `messaging-app` and `opspilot` checkouts in the same parent directory.
-From Messaging App, use its [local setup guide](../messaging-app/README.md#run-locally-with-compose)
-to prepare any app configuration you need. Docker Compose runs the demo under
-a separate project name. Stop any stack already using the local app or Grafana
-ports before starting the demo.
-
-From the Messaging App checkout:
-
-```sh
-openssl rand -hex 32 > ../opspilot/.webhook-secret
-compose_demo() {
-  docker compose -p opspilot-demo -f compose.yaml -f compose.monitoring.yaml \
-    -f ../opspilot/deploy/monitoring/compose.yaml "$@"
-}
-compose_demo up -d --build
-compose_demo stop app
-compose_demo logs -f opspilot
+```mermaid
+flowchart LR
+    App[Messaging App] --> Prometheus
+    App --> Alloy --> Loki
+    Prometheus --> Alertmanager --> API[FastAPI]
+    API --> DB[(PostgreSQL)]
+    DB --> Outbox --> Queue[(Redis)]
+    Queue --> Worker
+    Worker --> MCP
+    MCP --> Prometheus
+    MCP --> Loki
+    Worker --> DB
+    DB --> Dashboard
 ```
 
-After the 30-second rule hold and Alertmanager's group wait, expect a
-`MessagingApiScrapeMissing` firing event and an HTTP 200 in the receiver logs.
-Exit the log stream with Ctrl+C, then run `compose_demo start app` to restore the
-local replicas. Once all three are scraped successfully, Alertmanager can send
-the resolved event. Run `compose_demo down` when finished.
+## Local build and demo
 
-The receiver and Alertmanager use the Compose monitoring network with no
-published ports. The shared secret is mounted from a local gitignored file.
-The receiver logs only the alert name, status, fingerprint, and start time
-from each delivery. Retries can produce duplicate log entries.
+Use Docker Engine with Compose v2 and keep the `opspilot` and `messaging-app`
+checkouts beside each other. Run from the OpsPilot checkout.
 
-## Run the Python checks
+```sh
+openssl rand -hex 32 > .webhook-secret
+chmod 644 .webhook-secret
+docker compose up -d --build
+```
+
+Open the [OpsPilot dashboard](http://127.0.0.1:8000),
+[Grafana](http://127.0.0.1:3001), or
+[Messaging App](http://127.0.0.1:8080). The Grafana dashboard
+**Messaging API Request Logs** accepts the `X-Request-Id` returned by
+`curl -i http://127.0.0.1:8080/health`. The default operator token for feedback
+and replay evaluations is `local-operator`. Configure ports and the operator
+token using the gitignored `.env` described in [the example](.env.example).
+
+Run the disposable Redis outage exercise after the stack starts. It checks
+one request from each API replica, waits for the real Prometheus alert and its
+investigation, then restarts Redis and waits for Alertmanager to resolve it.
+
+```sh
+uv sync --locked
+uv run --locked python scripts/compose_rehearsal.py
+docker compose down
+```
+
+`docker compose down` stops the stack and preserves local data volumes.
+The webhook file must be readable by the two demo containers and is ignored
+by Git. Keep it in the local checkout.
+
+## OpenAI demo
+
+Default Compose and CI use the deterministic replay provider. Replay in
+Compose reads live telemetry. The evaluation runner supplies fixed telemetry
+for tests.
+
+For the real investigation, use a gitignored `.env` with
+`LLM_PROVIDER=openai`, an OpenAI API key, the selected model ID, and that
+model's current input and output prices per million tokens. Set the fallback
+model and its prices together if you want fallback. Rerun
+`docker compose up -d --build` and reproduce the Redis exercise. The worker
+reserves estimated cost before requests and uses returned usage when
+available. The trace identifies the provider and model. See the
+[OpenAI structured outputs guide](https://developers.openai.com/api/docs/guides/structured-outputs).
+
+## Checks
 
 ```sh
 uv sync --locked
 uv run --locked ruff check .
-uv run --locked mypy app tests
+uv run --locked mypy app tests scripts
 uv run --locked python -m pytest -q
+uv run --locked python -m app.evaluations --baseline 1
+npm --prefix dashboard ci
+npm --prefix dashboard run build
 ```
 
-See the [milestone tracker](docs/PROGRESS.md) and [M1 study guide](docs/study/m1.md).
+The replay cases cover the initial Redis, MongoDB, and scrape diagnosis
+rules and verify escalation for ambiguous symptoms. The replay score
+measures those inputs. Live OpenAI accuracy needs a separate observed run.
+
+## Security and operations
+
+The dashboard binds to local loopback. Alertmanager authenticates with a
+shared secret. Operator writes use the operator token. The worker invokes
+fixed MCP tools with bounded arguments, and the tool service removes
+sensitive log fields before returning data. Only Alloy mounts the Docker
+socket. Use that collector on a trusted local Docker host.
+
+The [progress tracker](docs/PROGRESS.md) records implementation and observed
+checks. Start with the [study folder](study/START-HERE.md) for a guided tour.

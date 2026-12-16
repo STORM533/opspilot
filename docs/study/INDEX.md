@@ -1,7 +1,4 @@
 # OpsPilot study guides
 
-1. [M1 Observability](m1.md)
-
-A **scrape** is a periodic HTTP pull of metrics. A **fingerprint** identifies
-an alert by its label set. A **webhook** is an HTTP callback delivered when
-an event occurs.
+The [study folder](../../study/INDEX.md) contains the milestone guides,
+a beginner walkthrough, and a code tour.

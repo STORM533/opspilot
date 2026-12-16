@@ -14,3 +14,36 @@ jobs:
       - run: uv run --locked ruff check .
       - run: uv run --locked mypy app tests
       - run: uv run --locked python -m pytest -q
+      - run: uv run --locked python -m app.evaluations --baseline 1 --output replay-results.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: replay-results
+          path: replay-results.json
+  compose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    defaults:
+      run:
+        working-directory: opspilot
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: opspilot
+      - uses: actions/checkout@v4
+        with:
+          repository: STORM533/messaging-app
+          ref: d69522bf586697cd213a9acc62044b9d8aa20f03
+          path: messaging-app
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.13.7"
+      - run: uv sync --locked
+      - run: openssl rand -hex 32 > .webhook-secret
+      - run: docker compose config --quiet
+      - run: docker compose up -d --build
+      - run: uv run --locked python scripts/compose_rehearsal.py
+      - if: failure()
+        run: docker compose logs --no-color --tail 80
+      - if: always()
+        run: docker compose down --volumes

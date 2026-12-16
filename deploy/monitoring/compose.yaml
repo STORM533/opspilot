@@ -1,9 +1,16 @@
-# Apply after the Messaging App's compose.monitoring.yaml.
-# Compose resolves relative paths from the first Compose file.
+# Relative paths resolve from the sibling Messaging App checkout.
+x-database-url: &database-url
+  postgresql+psycopg://opspilot:opspilot-demo@opspilot-db:5432/opspilot
+x-opspilot-image: &opspilot-image
+  image: opspilot:local
+  build:
+    context: ../opspilot
+
 services:
   prometheus:
     volumes:
       - ../opspilot/deploy/monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ../opspilot/deploy/monitoring/opspilot-rules.yml:/etc/prometheus/opspilot-rules.yml:ro
 
   alertmanager:
     image: prom/alertmanager:v0.28.1
@@ -15,14 +22,120 @@ services:
     secrets: [webhook_secret]
     networks: [monitoring]
 
+  loki:
+    image: grafana/loki:3.7.0
+    command: [-config.file=/etc/loki/opspilot.yml]
+    volumes:
+      - ../opspilot/deploy/monitoring/loki.yml:/etc/loki/opspilot.yml:ro
+      - loki-data:/loki
+    networks: [monitoring]
+
+  alloy:
+    image: grafana/alloy:v1.12.2
+    command: [run, --storage.path=/var/lib/alloy, /etc/alloy/config.alloy]
+    volumes:
+      - ../opspilot/deploy/monitoring/config.alloy:/etc/alloy/config.alloy:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - alloy-data:/var/lib/alloy
+    networks: [monitoring]
+
+  grafana:
+    volumes:
+      - ../opspilot/deploy/monitoring/grafana/loki.yml:/etc/grafana/provisioning/datasources/loki.yml:ro
+      - ../opspilot/deploy/monitoring/grafana/requests.json:/etc/grafana/dashboards/requests.json:ro
+
+  opspilot-db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: opspilot
+      POSTGRES_PASSWORD: opspilot-demo
+      POSTGRES_DB: opspilot
+    volumes:
+      - incident-data:/var/lib/postgresql/data
+    networks: [investigations]
+    healthcheck:
+      test: [CMD-SHELL, "pg_isready -U opspilot -d opspilot"]
+      interval: 2s
+      timeout: 2s
+      retries: 20
+
+  opspilot-redis:
+    image: redis:8-alpine
+    networks: [investigations]
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 2s
+      timeout: 2s
+      retries: 20
+
+  opspilot-migrate:
+    <<: *opspilot-image
+    command: [.venv/bin/alembic, upgrade, head]
+    environment:
+      DATABASE_URL: *database-url
+    networks: [investigations]
+    depends_on:
+      opspilot-db:
+        condition: service_healthy
+
   opspilot:
-    build:
-      context: ../opspilot
+    <<: *opspilot-image
     secrets: [webhook_secret]
     environment:
+      DATABASE_URL: *database-url
       ALERTMANAGER_WEBHOOK_SECRET_FILE: /run/secrets/webhook_secret
-    networks: [monitoring]
+      OPERATOR_TOKEN: ${OPERATOR_TOKEN:-local-operator}
+    networks: [monitoring, investigations]
+    ports:
+      - "127.0.0.1:${OPSPILOT_PORT:-8000}:8000"
+    depends_on:
+      opspilot-migrate:
+        condition: service_completed_successfully
+
+  opspilot-mcp:
+    <<: *opspilot-image
+    command: [.venv/bin/uvicorn, app.mcp_server:app, --host, 0.0.0.0]
+    environment:
+      DATABASE_URL: *database-url
+      GITHUB_TOKEN: ${OPSPILOT_GITHUB_TOKEN:-}
+    networks: [monitoring, investigations]
+    depends_on:
+      opspilot-migrate:
+        condition: service_completed_successfully
+
+  opspilot-worker:
+    <<: *opspilot-image
+    command: [.venv/bin/arq, app.worker.WorkerSettings]
+    environment:
+      DATABASE_URL: *database-url
+      LLM_PROVIDER: ${LLM_PROVIDER:-replay}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      LLM_MODEL_PRIMARY: ${LLM_MODEL_PRIMARY:-}
+      LLM_MODEL_FALLBACK: ${LLM_MODEL_FALLBACK:-}
+      LLM_INPUT_USD_PER_MTOK: ${LLM_INPUT_USD_PER_MTOK:-}
+      LLM_OUTPUT_USD_PER_MTOK: ${LLM_OUTPUT_USD_PER_MTOK:-}
+      LLM_FALLBACK_INPUT_USD_PER_MTOK: ${LLM_FALLBACK_INPUT_USD_PER_MTOK:-}
+      LLM_FALLBACK_OUTPUT_USD_PER_MTOK: ${LLM_FALLBACK_OUTPUT_USD_PER_MTOK:-}
+      LLM_DAILY_BUDGET_USD: ${LLM_DAILY_BUDGET_USD:-1.00}
+    networks: [investigations, model-egress]
+    depends_on:
+      opspilot-migrate:
+        condition: service_completed_successfully
+      opspilot-redis:
+        condition: service_healthy
+      opspilot-mcp:
+        condition: service_started
 
 secrets:
   webhook_secret:
     file: ../opspilot/.webhook-secret
+
+networks:
+  investigations:
+    internal: true
+  model-egress:
+
+volumes:
+  loki-data:
+  alloy-data:
+  incident-data:

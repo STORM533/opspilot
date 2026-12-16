@@ -1,0 +1,61 @@
+discovery.docker "messaging" {
+	host             = "unix:///var/run/docker.sock"
+	refresh_interval = "5s"
+
+	filter {
+		name   = "label"
+		values = ["com.docker.compose.project=opspilot-demo", "com.docker.compose.service=app"]
+	}
+}
+
+discovery.relabel "replica" {
+	targets = discovery.docker.messaging.targets
+
+	rule {
+		source_labels = ["__meta_docker_container_name"]
+		regex         = "/(.*)"
+		target_label  = "replica"
+	}
+}
+
+loki.source.docker "messaging" {
+	host       = "unix:///var/run/docker.sock"
+	targets    = discovery.relabel.replica.output
+	labels     = {service_name = "messaging-api"}
+	forward_to = [loki.process.requests.receiver]
+}
+
+loki.process "requests" {
+	forward_to = [loki.write.local.receiver]
+
+	stage.json {
+		drop_malformed = true
+		expressions    = {
+			event   = "event",
+			request = "to_string({event: event, requestId: requestId, method: method, route: route, status: status, durationMs: durationMs})",
+		}
+	}
+
+	stage.labels {
+		values = {event = ""}
+	}
+
+	stage.match {
+		selector = "{service_name=\"messaging-api\",event!=\"http_request\"}"
+		action   = "drop"
+	}
+
+	stage.label_drop {
+		values = ["event"]
+	}
+
+	stage.output {
+		source = "request"
+	}
+}
+
+loki.write "local" {
+	endpoint {
+		url = "http://loki:3100/loki/api/v1/push"
+	}
+}

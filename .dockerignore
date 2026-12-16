@@ -3,3 +3,14 @@
 !app/*.py
 !pyproject.toml
 !uv.lock
+!alembic.ini
+!migrations/
+!migrations/env.py
+!migrations/versions/
+!migrations/versions/*.py
+!dashboard/
+!dashboard/package*.json
+!dashboard/tsconfig.json
+!dashboard/index.html
+!dashboard/src/
+!dashboard/src/**

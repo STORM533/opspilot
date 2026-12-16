@@ -1,0 +1,56 @@
+import json
+import os
+from typing import Any
+from uuid import UUID, uuid4
+
+from arq.connections import RedisSettings
+from arq.cron import cron
+
+from app.agent import Investigation, run_investigation, unknown
+from app.config import database
+from app.mcp_client import read_mcp
+from app.store import claim, dispatch, finish
+
+
+async def deliver(ctx: dict[str, Any]) -> None:
+    await dispatch(database(), ctx["redis"])
+
+
+async def investigate(ctx: dict[str, Any], identifier: str) -> None:
+    run_id, lease = UUID(identifier), uuid4()
+    db = database()
+    incident = await claim(db, run_id, lease)
+    if incident is None:
+        return
+    mode = os.getenv("LLM_PROVIDER", "replay")
+    if incident["attempts"] > 1 and mode == "openai":
+        run = Investigation(mode, "unavailable", report=unknown("Previous run interrupted"))
+    else:
+        run = await run_investigation(db, incident, read_mcp, mode=mode)
+
+    report = run.report or unknown("The investigation ended without a report")
+    await finish(
+        db,
+        run_id,
+        lease,
+        {
+            "status": "escalated" if report.escalate else "complete",
+            "report": report.model_dump_json(),
+            "trace": json.dumps(run.trace),
+            "provider": run.provider,
+            "model": run.model,
+            "steps": run.steps,
+            "tokens": run.tokens,
+            "cost": run.cost,
+        },
+    )
+
+
+class WorkerSettings:
+    redis_settings = RedisSettings.from_dsn(os.getenv("REDIS_URL", "redis://opspilot-redis:6379"))
+    functions = [investigate]
+    cron_jobs = [cron(deliver, second=set(range(0, 60, 5)), run_at_startup=True)]
+    max_jobs = 3
+    job_timeout = 100
+    keep_result = 0
+    max_tries = 1

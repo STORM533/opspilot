@@ -1,34 +1,35 @@
 # OpsPilot progress
 
-## M1 Observability
-
-| Backlog | Status | Evidence or next action |
+| Milestone | Build status | Evidence and remaining checks |
 | --- | --- | --- |
-| OPS-01 Repository and Python tooling | Local checks pass | Python 3.12, uv lockfile, Ruff, mypy, pytest, pre-commit, and CI workflow. CI awaits a hosted run. |
-| OPS-02 Messaging App metrics | Reused | Messaging App commit `d69522b` serves Prometheus metrics and discovers the three local API replicas through Compose DNS. |
-| OPS-03 Monitoring stack | Partial | Reused Prometheus and Grafana. Configured Alertmanager routing. The merged Compose config validated. Add Loki and verify application log ingestion. |
-| OPS-04 Alert rules | Reused | The Messaging App rule file defines nine alerts, including `MessagingApiScrapeMissing`. |
-| OPS-05 Alertmanager webhook | Implemented | The receiver validates the shared secret and alert payload. Five pytest cases pass and the real alert delivery returned HTTP 200. |
+| M1 Observability | Collector and Grafana provisioning built | Native Loki and Alloy configuration validation passed. Compose definition validates. The GitHub Actions rehearsal checks Docker log collection. |
+| M2 Agent core | Durable intake, queue, report, and provider selection built | Native Redis-outage rehearsal produced and resolved a cited incident. The rehearsal used a simulated Messaging App scrape target and a synthetic Loki readiness record. The real OpenAI demonstration needs configured credentials and prices. |
+| M3 Read-only MCP | Allowlisted metrics, logs, Actions history, status, and runbook tools built | Native MCP served two real backend queries in the investigation. GitHub deploy-history access needs a read-only credential. Container resource and restart collection remains open. |
+| M4 Reliability and faults | Bounded worker, lease recovery, provider fallback, and circuit breaker built | Native Redis fixture and Compose scenario cover Redis. Broader live fault captures and forced worker-crash rehearsal remain open. |
+| M5 Dashboard and evals | Dashboard, feedback, replay suite, and operator endpoints built | The React production build passed. Forty deterministic cases passed, with three steps per run. Live-model baseline, timing comparison, and external integration checks remain open. |
+| M6 Delivery | Local Compose packaging and automated rehearsal built | Deployment is pending discussion. The Kubernetes deployment, rollback evidence, and final video remain open. |
 
-Local commands and the stop/start scenario are in the [README](../README.md).
-See the [M1 study guide](study/m1.md) for the event path and failure behavior.
+## Recorded checks
 
-Compose configuration validation completed with Compose v2.39.4. This
-workspace has no Docker daemon, so the full Compose stack still needs a
-runtime check. A native Prometheus 2.53.5 and Alertmanager 0.28.1
-run used the existing Messaging App rules and loopback endpoints. With no
-Messaging App replica available to scrape, Prometheus fired
-`MessagingApiScrapeMissing`. OpsPilot accepted the authenticated webhook
-and logged fingerprint `020c785a9f9b6a13` at 13:29 UTC on 13 December 2026.
+On 16 December 2026, Prometheus evaluated the Messaging App Redis alert
+against a local fixture exporter. Alertmanager delivered the firing and
+resolved webhooks with HTTP 200. PostgreSQL stored the incident, the ARQ
+worker received it through Redis, and MCP returned a real Prometheus
+sample of `0` and a Loki readiness log. Replay reported
+`redis_unavailable` with two evidence links for incident
+`93c39ed7-059a-47a6-b663-c543cf03b3df`. Changing the fixture to healthy
+resolved the incident.
 
-The local Python workflow passed:
+The local checks were run with Python 3.12, PostgreSQL 18.3, Redis 8.0.5,
+Loki 3.7.0, Alloy 1.12.2, and Alertmanager 0.28.1. Compose uses PostgreSQL 16.
 
 ```sh
 uv run --locked ruff check .
-uv run --locked mypy app tests
+uv run --locked mypy app tests scripts
 uv run --locked python -m pytest -q
+uv run --locked python -m app.evaluations --baseline 1
+npm --prefix dashboard run build
+docker compose config --quiet
 ```
 
-Next M1 slice is Loki ingestion for Messaging App logs, followed by a
-Grafana LogQL query that finds a known request. M2 begins with durable
-incident intake and fingerprint deduplication.
+The study materials begin with the [guided walkthrough](../study/START-HERE.md).

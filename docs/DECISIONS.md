@@ -14,3 +14,19 @@ Alertmanager sends its shared secret using bearer authentication. The
 receiver logs a compact summary on a successful delivery. M2 will use the
 alert fingerprint and lifecycle timestamps to manage durable incidents and
 deduplicate retries.
+
+## Keep PostgreSQL authoritative for alert delivery
+
+Intake commits an incident, run, and outbox row together. Redis dispatch is
+retried while the outbox row remains. The worker claims a run with a
+time-limited lease and publishes a report only while its lease token matches.
+This accommodates concurrent delivery and separates target Redis from the
+investigation queue.
+
+## Replay by default
+
+Local and CI defaults use deterministic investigation decisions. Live demos
+opt into OpenAI and configure a price table before sending a request.
+The agent reaches observability backends through MCP. The tool server
+handles query construction and truncation, and the API retains the trace
+for report review.

@@ -1,0 +1,28 @@
+{
+  "uid": "opspilot-messaging-logs",
+  "title": "Messaging API Request Logs",
+  "schemaVersion": 41,
+  "editable": false,
+  "time": { "from": "now-15m", "to": "now" },
+  "templating": {
+    "list": [{
+      "name": "requestId",
+      "label": "Request ID (optional)",
+      "type": "textbox",
+      "query": "",
+      "current": { "text": "", "value": "" }
+    }]
+  },
+  "panels": [{
+    "id": 1,
+    "title": "HTTP requests",
+    "type": "logs",
+    "datasource": { "type": "loki", "uid": "messaging-loki" },
+    "gridPos": { "h": 18, "w": 24, "x": 0, "y": 0 },
+    "targets": [{
+      "refId": "A",
+      "expr": "{service_name=\"messaging-api\"} |= ${requestId:doublequote}",
+      "queryType": "range"
+    }]
+  }]
+}
