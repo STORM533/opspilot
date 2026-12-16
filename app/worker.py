@@ -7,7 +7,7 @@ from uuid import UUID, uuid4
 from arq.connections import RedisSettings
 from arq.cron import cron
 
-from app.agent import Investigation, run_investigation, unknown
+from app.agent import PROMPT_VERSION, Investigation, run_investigation, unknown
 from app.config import database
 from app.integrations import publish
 from app.mcp_client import read_mcp
@@ -42,6 +42,7 @@ async def investigate(ctx: dict[str, Any], identifier: str) -> None:
             "trace": json.dumps(run.trace),
             "provider": run.provider,
             "model": run.model,
+            "prompt_version": PROMPT_VERSION,
             "steps": run.steps,
             "tokens": run.tokens,
             "cost": run.cost,

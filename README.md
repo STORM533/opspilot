@@ -49,6 +49,10 @@ docker compose down
 ```
 
 `docker compose down` stops the stack and preserves local data volumes.
+Add `--scenario mongo` or `--scenario replicas` to exercise those
+failure paths. Add `--output /tmp/opspilot-fixture.json` to save the
+sanitized trace with its expected cause.
+
 The webhook file must be readable by the two demo containers and is ignored
 by Git. Keep it in the local checkout.
 

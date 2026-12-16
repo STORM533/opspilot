@@ -1,5 +1,7 @@
 """Exercise live telemetry and incident recovery in the local Compose project."""
 
+import argparse
+import json
 import os
 import subprocess
 from collections.abc import Callable
@@ -13,6 +15,11 @@ ROOT = Path(__file__).resolve().parents[1]
 API = f"http://127.0.0.1:{os.getenv('OPSPILOT_PORT', '8000')}"
 TARGET = f"http://127.0.0.1:{os.getenv('MESSAGING_PORT', '8080')}"
 GRAFANA = f"http://127.0.0.1:{os.getenv('MESSAGING_GRAFANA_PORT', '3001')}"
+SCENARIOS = {
+    "redis": ("redis", "MessagingRedisDown", "redis_unavailable"),
+    "mongo": ("mongo", "MessagingMongoDown", "mongo_unavailable"),
+    "replicas": ("app", "MessagingApiScrapeMissing", "replica_missing"),
+}
 
 
 def compose(*args: str) -> str:
@@ -52,8 +59,8 @@ def request_log(client: httpx.Client, request_id: str) -> list[dict[str, Any]]:
     return list(response.json()["data"]["result"])
 
 
-def main() -> None:
-    compose("ps", "--status", "running", "app")
+def main(scenario: str, output: Path | None) -> None:
+    target, alert, cause = SCENARIOS[scenario]
     with httpx.Client(timeout=5) as client:
         wait_for(lambda: client.get(f"{API}/readyz").is_success, "OpsPilot readiness")
         wait_for(lambda: client.get(f"{TARGET}/health").is_success, "Messaging App health")
@@ -78,7 +85,7 @@ def main() -> None:
 
         original = {item["id"] for item in incident_list(client)}
         try:
-            compose("stop", "redis")
+            compose("stop", target)
 
             def diagnosed() -> dict[str, Any] | None:
                 return next(
@@ -86,28 +93,46 @@ def main() -> None:
                         item
                         for item in incident_list(client)
                         if item["id"] not in original
-                        and item["labels"].get("alertname") == "MessagingRedisDown"
+                        and item["labels"].get("alertname") == alert
                         and item["report"]
-                        and item["report"]["cause_code"] == "redis_unavailable"
+                        and item["report"]["cause_code"] == cause
                     ),
                     None,
                 )
 
-            incident = wait_for(diagnosed, "Redis outage investigation")
+            incident = wait_for(diagnosed, f"{scenario} outage investigation")
             assert incident is not None
             incident_id = incident["id"]
             trace = client.get(f"{API}/runs/{incident_id}/trace").json()
             assert any(entry["tool"] == "metrics" for entry in trace)
             assert {entry["tool"] for entry in trace} >= {"metrics", "logs"}
         finally:
-            compose("start", "redis")
+            compose("start", target)
 
         wait_for(
             lambda: client.get(f"{API}/incidents/{incident_id}").json()["resolved_at"],
             "Alertmanager resolution",
         )
-        print(f"Verified three replica logs and Redis outage/resolution for {incident_id}")
+        if output:
+            output.write_text(
+                json.dumps(
+                    {
+                        "scenario": scenario,
+                        "alert": alert,
+                        "expected_cause": cause,
+                        "report": incident["report"],
+                        "trace": trace,
+                    },
+                    indent=2,
+                )
+                + "\n"
+            )
+        print(f"Verified three replica logs and {scenario} outage/resolution for {incident_id}")
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--scenario", choices=SCENARIOS, default="redis")
+    parser.add_argument("--output", type=Path)
+    args = parser.parse_args()
+    main(args.scenario, args.output)

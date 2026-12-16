@@ -19,6 +19,7 @@ async def publish(
 ) -> None:
     root_cause = run.report.cause_code if run.report else "unknown"
     slack_url = os.getenv("SLACK_WEBHOOK_URL")
+    dashboard_url = os.getenv("OPSPILOT_DASHBOARD_URL", "http://127.0.0.1:8000")
     langfuse_url = os.getenv("LANGFUSE_HOST")
     public_key = os.getenv("LANGFUSE_PUBLIC_KEY")
     secret_key = os.getenv("LANGFUSE_SECRET_KEY")
@@ -31,7 +32,10 @@ async def publish(
                 response = await client.post(
                     slack_url,
                     json={
-                        "text": f"OpsPilot investigation {run_id} · {root_cause}",
+                        "text": (
+                            f"OpsPilot investigation · {root_cause}\n"
+                            f"{dashboard_url.rstrip('/')}/?incident={run_id}"
+                        ),
                         "mrkdwn": False,
                         "unfurl_links": False,
                     },

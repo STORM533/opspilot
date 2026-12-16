@@ -236,7 +236,9 @@ function IncidentDetail({ item, token }: { item: Incident; token: string }) {
 
 function App() {
   const [items, setItems] = useState<Incident[]>([]);
-  const [selected, setSelected] = useState("");
+  const [selected, setSelected] = useState(
+    () => new URLSearchParams(window.location.search).get("incident") ?? "",
+  );
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState("");
   const [token, setToken] = useState("");
@@ -356,7 +358,10 @@ function App() {
                     "incident " + (item?.id === entry.id ? "selected" : "")
                   }
                   key={entry.id}
-                  onClick={() => setSelected(entry.id)}
+                  onClick={() => {
+                    setSelected(entry.id);
+                    window.history.replaceState(null, "", "?incident=" + entry.id);
+                  }}
                 >
                   <strong>
                     {entry.labels.alertname || "Monitoring alert"}

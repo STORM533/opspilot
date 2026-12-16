@@ -142,7 +142,7 @@ async def receive_alert(group: AlertGroup) -> dict[str, int]:
 INCIDENT_QUERY = """
     SELECT incidents.id, incidents.labels, started_at, received_at, resolved_at,
         runs.status AS run_status, runs.provider, runs.model, runs.tokens, runs.steps,
-        runs.cost_usd, runs.report, runs.finished_at
+        runs.prompt_version, runs.cost_usd, runs.report, runs.finished_at
     FROM incidents LEFT JOIN runs ON runs.id = incidents.id
 """
 
