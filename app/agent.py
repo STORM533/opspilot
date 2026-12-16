@@ -5,7 +5,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal
-from time import monotonic
+from time import monotonic, perf_counter
 from typing import Any, Literal
 
 from openai import AsyncOpenAI, OpenAIError
@@ -276,6 +276,7 @@ async def run_investigation(
                         break
                     bad_report = True
                     continue
+                tool_started = perf_counter()
                 try:
                     result = await read(turn.action, metric, at, 10)
                 except Exception:
@@ -285,6 +286,7 @@ async def run_investigation(
                         "id": str(len(run.trace) + 1),
                         "tool": turn.action,
                         "result": result,
+                        "elapsed_ms": round((perf_counter() - tool_started) * 1000),
                     }
                 )
     except TimeoutError:

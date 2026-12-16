@@ -1,5 +1,6 @@
 import json
 import os
+from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -8,6 +9,7 @@ from arq.cron import cron
 
 from app.agent import Investigation, run_investigation, unknown
 from app.config import database
+from app.integrations import publish
 from app.mcp_client import read_mcp
 from app.store import claim, dispatch, finish
 
@@ -22,6 +24,7 @@ async def investigate(ctx: dict[str, Any], identifier: str) -> None:
     incident = await claim(db, run_id, lease)
     if incident is None:
         return
+    started = datetime.now(UTC)
     mode = os.getenv("LLM_PROVIDER", "replay")
     if incident["attempts"] > 1 and mode == "openai":
         run = Investigation(mode, "unavailable", report=unknown("Previous run interrupted"))
@@ -29,7 +32,7 @@ async def investigate(ctx: dict[str, Any], identifier: str) -> None:
         run = await run_investigation(db, incident, read_mcp, mode=mode)
 
     report = run.report or unknown("The investigation ended without a report")
-    await finish(
+    written = await finish(
         db,
         run_id,
         lease,
@@ -44,6 +47,9 @@ async def investigate(ctx: dict[str, Any], identifier: str) -> None:
             "cost": run.cost,
         },
     )
+
+    if written:
+        await publish(run_id, run, started, datetime.now(UTC))
 
 
 class WorkerSettings:

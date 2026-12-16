@@ -1,5 +1,8 @@
 name: Checks
-on: [push, pull_request]
+on:
+  push:
+    branches: [main]
+  pull_request:
 permissions:
   contents: read
 jobs:
@@ -12,7 +15,7 @@ jobs:
           version: "0.13.7"
       - run: uv sync --locked
       - run: uv run --locked ruff check .
-      - run: uv run --locked mypy app tests
+      - run: uv run --locked mypy app tests scripts
       - run: uv run --locked python -m pytest -q
       - run: uv run --locked python -m app.evaluations --baseline 1 --output replay-results.json
       - uses: actions/upload-artifact@v4
@@ -40,6 +43,7 @@ jobs:
           version: "0.13.7"
       - run: uv sync --locked
       - run: openssl rand -hex 32 > .webhook-secret
+      - run: chmod 644 .webhook-secret
       - run: docker compose config --quiet
       - run: docker compose up -d --build
       - run: uv run --locked python scripts/compose_rehearsal.py

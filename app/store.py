@@ -104,7 +104,7 @@ async def claim(db: AsyncEngine, run_id: UUID, lease: UUID) -> dict[str, Any] | 
         return dict(row) if row else None
 
 
-async def finish(db: AsyncEngine, run_id: UUID, lease: UUID, values: dict[str, Any]) -> None:
+async def finish(db: AsyncEngine, run_id: UUID, lease: UUID, values: dict[str, Any]) -> bool:
     async with db.begin() as connection:
         result = await connection.scalar(
             text("""
@@ -119,3 +119,4 @@ async def finish(db: AsyncEngine, run_id: UUID, lease: UUID, values: dict[str, A
         )
         if result:
             await connection.execute(text("DELETE FROM outbox WHERE run_id = :id"), {"id": run_id})
+        return result is not None

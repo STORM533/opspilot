@@ -8,7 +8,8 @@ x-opspilot-image: &opspilot-image
 
 services:
   prometheus:
-    volumes:
+    volumes: !override
+      - ./infra/monitoring/prometheus/rules.yml:/etc/prometheus/rules.yml:ro
       - ../opspilot/deploy/monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - ../opspilot/deploy/monitoring/opspilot-rules.yml:/etc/prometheus/opspilot-rules.yml:ro
 
@@ -40,7 +41,10 @@ services:
     networks: [monitoring]
 
   grafana:
-    volumes:
+    volumes: !override
+      - ./infra/monitoring/grafana/provisioning/datasources/prometheus.yml:/etc/grafana/provisioning/datasources/prometheus.yml:ro
+      - ./infra/monitoring/grafana/provisioning/dashboards/messaging.yml:/etc/grafana/provisioning/dashboards/messaging.yml:ro
+      - ./infra/monitoring/grafana/dashboards/messaging.json:/etc/grafana/dashboards/messaging.json:ro
       - ../opspilot/deploy/monitoring/grafana/loki.yml:/etc/grafana/provisioning/datasources/loki.yml:ro
       - ../opspilot/deploy/monitoring/grafana/requests.json:/etc/grafana/dashboards/requests.json:ro
 
@@ -117,6 +121,10 @@ services:
       LLM_FALLBACK_INPUT_USD_PER_MTOK: ${LLM_FALLBACK_INPUT_USD_PER_MTOK:-}
       LLM_FALLBACK_OUTPUT_USD_PER_MTOK: ${LLM_FALLBACK_OUTPUT_USD_PER_MTOK:-}
       LLM_DAILY_BUDGET_USD: ${LLM_DAILY_BUDGET_USD:-1.00}
+      SLACK_WEBHOOK_URL: ${SLACK_WEBHOOK_URL:-}
+      LANGFUSE_HOST: ${LANGFUSE_HOST:-}
+      LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-}
+      LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}
     networks: [investigations, model-egress]
     depends_on:
       opspilot-migrate:

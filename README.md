@@ -21,7 +21,7 @@ flowchart LR
 
 ## Local build and demo
 
-Use Docker Engine with Compose v2 and keep the `opspilot` and `messaging-app`
+Use Docker Engine with Compose v2.24.4 or newer and keep the `opspilot` and `messaging-app`
 checkouts beside each other. Run from the OpsPilot checkout.
 
 ```sh
@@ -66,6 +66,12 @@ model and its prices together if you want fallback. Rerun
 reserves estimated cost before requests and uses returned usage when
 available. The trace identifies the provider and model. See the
 [OpenAI structured outputs guide](https://developers.openai.com/api/docs/guides/structured-outputs).
+
+The worker can send a Slack summary when `SLACK_WEBHOOK_URL` is set. Set the
+three `LANGFUSE_*` values to export timing, model, token, and cost metadata
+through OpenTelemetry. These integrations are disabled with the example
+configuration. [Slack webhooks](https://api.slack.com/messaging/webhooks) ·
+[Langfuse OpenTelemetry integration](https://langfuse.com/integrations/native/opentelemetry)
 
 ## Checks
 

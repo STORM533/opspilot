@@ -92,6 +92,13 @@ async def metrics() -> Response:
     registry = CollectorRegistry()
     heartbeat = Gauge("opspilot_heartbeat_timestamp", "Latest worker heartbeat", registry=registry)
     incidents = Gauge("opspilot_incidents", "Incident count", ["status"], registry=registry)
+    tokens = Gauge("opspilot_persisted_tokens", "Model tokens in persisted runs", registry=registry)
+    cost = Gauge("opspilot_persisted_cost_usd", "Cost in persisted runs", registry=registry)
+    duration = Gauge(
+        "opspilot_mean_time_to_report_seconds",
+        "Mean elapsed time from accepted alert to finished report",
+        registry=registry,
+    )
     async with database().connect() as connection:
         heartbeat.set(
             await connection.scalar(
@@ -108,6 +115,17 @@ async def metrics() -> Response:
         )
         for status, total in result:
             incidents.labels(status=status).set(total)
+        model_stats = await connection.execute(
+            text("""
+            SELECT COALESCE(sum(tokens), 0), COALESCE(sum(cost_usd), 0),
+                   COALESCE(avg(extract(epoch FROM finished_at - received_at)), 0)
+            FROM runs JOIN incidents USING (id) WHERE finished_at IS NOT NULL
+        """)
+        )
+        total_tokens, total_cost, mean_duration = model_stats.one()
+        tokens.set(total_tokens)
+        cost.set(total_cost)
+        duration.set(mean_duration)
     return Response(generate_latest(registry), media_type=CONTENT_TYPE_LATEST)
 
 
