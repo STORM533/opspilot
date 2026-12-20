@@ -79,6 +79,27 @@ Redis rehearsal to exercise the live path. The trace
 records the API mode and model. The worker reserves estimated cost before a
 request and reconciles the run total when usage is present. [Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create) · [Claude Messages](https://platform.claude.com/docs/en/api/messages/create) · [Gemini generateContent](https://ai.google.dev/api/generate-content)
 
+### Recover a failed investigation
+
+An unexpected worker failure gets one automatic retry in replay mode. An
+interrupted live attempt goes straight to the dead-letter queue to avoid a
+second automatic charge. An uncertain diagnosis still goes to operator review.
+
+Open the failed incident, enter the operator token and choose **Retry investigation**
+after fixing the cause. This starts fresh on the same incident using the current
+provider and can consume quota. For API clients, use a bearer operator token with
+`GET /dead-letters` and `POST /dead-letters/{letter_id}/retry`. Only the first
+request for a letter succeeds (202). Subsequent requests return 409.
+
+Prometheus tracks open failures with `opspilot_dead_letters` and alerts on a
+stale or missing heartbeat or a job pending for ten minutes. CI tests the rules
+and simulates an aged heartbeat with a stopped worker in a disposable stack.
+
+### Optional notifications
+
+Local tests use loopback HTTP receivers for Slack and Langfuse. They don't
+verify account credentials or delivery to a live workspace.
+
 The worker can send a Slack summary when `SLACK_WEBHOOK_URL` is set. Set the
 three `LANGFUSE_*` values to export timing, model, token, and cost metadata
 through OpenTelemetry. These integrations are disabled with the example

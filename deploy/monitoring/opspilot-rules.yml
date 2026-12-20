@@ -2,9 +2,21 @@ groups:
   - name: opspilot
     rules:
       - alert: OpsPilotWorkerSilent
-        expr: time() - opspilot_heartbeat_timestamp > 600
-        for: 1m
+        expr: time() - (max(opspilot_heartbeat_timestamp{job="opspilot"}) > 0) >= 600
         labels:
           severity: warning
         annotations:
-          summary: OpsPilot worker heartbeat is stale.
+          summary: OpsPilot worker heartbeat is at least ten minutes old.
+      - alert: OpsPilotHeartbeatMissing
+        expr: (max(opspilot_heartbeat_timestamp{job="opspilot"}) or vector(0)) == 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: OpsPilot has exported no worker heartbeat for ten minutes.
+      - alert: OpsPilotInvestigationStalled
+        expr: time() - (max(opspilot_oldest_pending_timestamp{job="opspilot"}) > 0) >= 600
+        labels:
+          severity: warning
+        annotations:
+          summary: An OpsPilot investigation has waited at least ten minutes.
