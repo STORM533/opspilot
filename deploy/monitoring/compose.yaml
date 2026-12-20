@@ -42,7 +42,7 @@ services:
     networks: [monitoring]
     depends_on:
       app:
-        condition: service_started
+        condition: service_healthy
 
   grafana:
     volumes: !override

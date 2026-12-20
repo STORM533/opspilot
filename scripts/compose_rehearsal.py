@@ -68,6 +68,7 @@ def main(scenario: str, output: Path | None) -> None:
         if len(replicas) != 3:
             raise RuntimeError(f"Expected three API replicas, found {len(replicas)}")
 
+        restarted = False
         for index in range(1, 4):
             request_ids: list[str] = []
 
@@ -91,7 +92,17 @@ def main(scenario: str, output: Path | None) -> None:
                         return result
                 return []
 
-            result = wait_for(collected_request, f"Loki request log from API replica {index}")
+            description = f"Loki request log from API replica {index}"
+            try:
+                result = wait_for(collected_request, description, timeout=40)
+            except TimeoutError:
+                if restarted:
+                    raise
+                print(f"Retrying {description} after restarting Alloy", flush=True)
+                compose("restart", "alloy")
+                restarted = True
+                request_ids.clear()
+                result = wait_for(collected_request, description)
             assert all(entry["stream"]["service_name"] == "messaging-api" for entry in result)
 
         original = {item["id"] for item in incident_list(client)}
