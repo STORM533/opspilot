@@ -102,19 +102,7 @@ services:
       DATABASE_URL: *database-url
     networks: [investigations]
     depends_on:
-      opspilot-log-forwarder:
-    <<: *opspilot-image
-    command: [.venv/bin/python, -u, -m, app.log_forwarder]
-    user: "0:0"
-    read_only: true
-    cap_drop: [ALL]
-    security_opt: [no-new-privileges:true]
-    volumes:
-      - /var/run/docker.sock:/var/run/docker.sock:ro
-    networks: [container-metrics]
-    depends_on: [alloy, loki, app]
-
-  opspilot-db:
+      opspilot-db:
         condition: service_healthy
 
   opspilot:
