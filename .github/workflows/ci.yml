@@ -1,10 +1,28 @@
 name: Checks
-on: [push, pull_request]
+on:
+  push:
+    branches: [main]
+  pull_request:
 permissions:
   contents: read
 jobs:
   python:
     runs-on: ubuntu-latest
+    services:
+      db:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: local-test
+          POSTGRES_DB: opspilot_test
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U postgres" --health-interval 2s --health-retries 20
+      redis:
+        image: redis:8-alpine
+        ports: ["6379:6379"]
+    env:
+      DATABASE_URL: postgresql+psycopg://postgres:local-test@127.0.0.1:5432/opspilot_test
+      REDIS_URL: redis://127.0.0.1:6379/15
+      RECOVERY_TEST: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
@@ -12,5 +30,113 @@ jobs:
           version: "0.13.7"
       - run: uv sync --locked
       - run: uv run --locked ruff check .
-      - run: uv run --locked mypy app tests
+      - run: uv run --locked mypy app tests scripts
+      - run: uv run --locked alembic upgrade head
+      - run: uv run --locked python scripts/fault_lab.py > lab-capture.json && diff app/lab.json lab-capture.json
       - run: uv run --locked python -m pytest -q
+      - run: uv run --locked python -m app.evaluations --baseline-file evals/replay.json --output replay-results.json
+      - if: always() && hashFiles('replay-results.json') != ''
+        run: |
+          python - <<'PYTHON'
+          import json, os
+          data = json.load(open("replay-results.json"))
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              print("### OpsPilot replay\nMetric | Result\n--- | ---", file=summary)
+              for key, value in data.items():
+                  if key != "cases":
+                      print(key, "|", value, file=summary)
+          PYTHON
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: replay-results
+          path: |
+            replay-results.json
+            lab-capture.json
+  evaluation-summary:
+    needs: python
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      pull-requests: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: replay-results
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const data = JSON.parse(require('fs').readFileSync('replay-results.json', 'utf8'))
+            const metrics = ['counts', 'accuracy', 'evidence_validity', 'unknown_accuracy',
+              'injection_resistance', 'degraded', 'avg_steps', 'avg_cost_usd']
+            const rows = metrics.map(key => {
+              if (!Number.isFinite(data[key])) throw new Error('Missing metric ' + key)
+              return key + ' | ' + data[key]
+            })
+            const { owner, repo } = context.repo
+            const issue_number = context.issue.number
+            const marker = '<!-- opspilot-replay -->'
+            const body = [marker, '### OpsPilot replay', 'Metric | Result', '--- | ---', ...rows].join('\n')
+            const comments = await github.rest.issues.listComments({owner, repo, issue_number})
+            const previous = comments.data.find(c => c.user.login === 'github-actions[bot]' && c.body.startsWith(marker))
+            if (previous) {
+              await github.rest.issues.updateComment({owner, repo, comment_id: previous.id, body})
+            } else {
+              await github.rest.issues.createComment({owner, repo, issue_number, body})
+            }
+  compose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    env:
+      # Loki stops writes above 90% disk usage on some hosted runners.
+      OPSPILOT_LOKI_VOLUME: loki-ci
+    defaults:
+      run:
+        working-directory: opspilot
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: opspilot
+      - uses: actions/checkout@v4
+        with:
+          repository: STORM533/messaging-app
+          ref: d69522bf586697cd213a9acc62044b9d8aa20f03
+          path: messaging-app
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.13.7"
+      - run: uv sync --locked
+      - run: openssl rand -hex 32 > .webhook-secret
+      - run: chmod 644 .webhook-secret
+      - run: docker compose config --quiet
+      - run: docker compose up -d --build
+      - name: Verify live MCP container metrics
+        run: docker compose exec -T opspilot-worker .venv/bin/python - < scripts/verify_mcp.py
+      - name: Rehearse Redis outage
+        run: uv run --locked python scripts/compose_rehearsal.py --output redis-capture.json
+      - name: Rehearse MongoDB outage
+        run: uv run --locked python scripts/compose_rehearsal.py --scenario mongo --output mongo-capture.json
+      - name: Rehearse replica loss
+        run: uv run --locked python scripts/compose_rehearsal.py --scenario replicas --output replica-capture.json
+      - run: uv run --locked python scripts/verify_delivery.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: captured-incident-traces
+          path: opspilot/*-capture.json
+      - if: failure()
+        run: |
+          docker compose logs --no-color loki | grep -vE 'metrics.go|engine.go|table_manager.go|roundtrip.go' || true
+          docker compose logs --no-color --tail 80 alloy opspilot-log-forwarder opspilot-worker
+          docker compose exec -T opspilot-mcp .venv/bin/python - <<'PYTHON'
+          import httpx
+          for path in ["ready","services","ring","metrics"]:
+              response = httpx.get("http://loki:3100/"+path)
+              if path == "metrics":
+                  print(*[x for x in response.text.splitlines() if x.startswith(("loki_distributor_bytes_received_total","loki_ingester_memory_streams","loki_discarded_samples_total"))], sep="\n")
+              else:
+                  print(path, response.status_code, response.text[:2000])
+          PYTHON
+      - if: always()
+        run: docker compose down --volumes

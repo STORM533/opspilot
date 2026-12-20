@@ -2,3 +2,9 @@
 .venv/
 __pycache__/
 /.webhook-secret
+dashboard/node_modules/
+dashboard/dist/
+
+/docs/
+/study/
+/opspilot-engineering/

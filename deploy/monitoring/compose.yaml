@@ -1,9 +1,18 @@
-# Apply after the Messaging App's compose.monitoring.yaml.
-# Compose resolves relative paths from the first Compose file.
+# Relative paths resolve from the sibling Messaging App checkout.
+x-database-url: &database-url
+  postgresql+psycopg://opspilot:opspilot-demo@opspilot-db:5432/opspilot
+x-opspilot-image: &opspilot-image
+  image: opspilot:local
+  build:
+    context: ../opspilot
+
 services:
   prometheus:
-    volumes:
+    networks: [container-metrics]
+    volumes: !override
+      - ./infra/monitoring/prometheus/rules.yml:/etc/prometheus/rules.yml:ro
       - ../opspilot/deploy/monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ../opspilot/deploy/monitoring/opspilot-rules.yml:/etc/prometheus/opspilot-rules.yml:ro
 
   alertmanager:
     image: prom/alertmanager:v0.28.1
@@ -15,14 +24,160 @@ services:
     secrets: [webhook_secret]
     networks: [monitoring]
 
+  loki:
+    image: grafana/loki:3.7.0
+    command: [-config.file=/etc/loki/opspilot.yml]
+    volumes:
+      - ../opspilot/deploy/monitoring/loki.yml:/etc/loki/opspilot.yml:ro
+      - ${OPSPILOT_LOKI_VOLUME:-loki-data}:/loki
+    networks: [monitoring, container-metrics]
+
+  alloy:
+    image: grafana/alloy:v1.12.2@sha256:f94b1c82957accb77cd11385fd5e3600758ef1b1ab79557c97319ad28590735a
+    command: [run, --storage.path=/var/lib/alloy, /etc/alloy/config.alloy]
+    volumes:
+      - ../opspilot/deploy/monitoring/config.alloy:/etc/alloy/config.alloy:ro
+      - alloy-data:/var/lib/alloy
+    networks: [monitoring, container-metrics]
+
+  grafana:
+    volumes: !override
+      - ./infra/monitoring/grafana/provisioning/datasources/prometheus.yml:/etc/grafana/provisioning/datasources/prometheus.yml:ro
+      - ./infra/monitoring/grafana/provisioning/dashboards/messaging.yml:/etc/grafana/provisioning/dashboards/messaging.yml:ro
+      - ./infra/monitoring/grafana/dashboards/messaging.json:/etc/grafana/dashboards/messaging.json:ro
+      - ../opspilot/deploy/monitoring/grafana/loki.yml:/etc/grafana/provisioning/datasources/loki.yml:ro
+      - ../opspilot/deploy/monitoring/grafana/requests.json:/etc/grafana/dashboards/requests.json:ro
+
+  opspilot-container-metrics:
+    <<: *opspilot-image
+    command: [.venv/bin/uvicorn, app.container_metrics:app, --host, 0.0.0.0]
+    user: "0:0"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks: [container-metrics]
+
+  opspilot-log-forwarder:
+    <<: *opspilot-image
+    command: [.venv/bin/python, -u, -m, app.log_forwarder]
+    user: "0:0"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks: [container-metrics]
+    depends_on: [alloy, loki, app]
+
+  opspilot-db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: opspilot
+      POSTGRES_PASSWORD: opspilot-demo
+      POSTGRES_DB: opspilot
+    volumes:
+      - incident-data:/var/lib/postgresql/data
+    networks: [investigations]
+    healthcheck:
+      test: [CMD-SHELL, "pg_isready -U opspilot -d opspilot"]
+      interval: 2s
+      timeout: 2s
+      retries: 20
+
+  opspilot-redis:
+    image: redis:8-alpine
+    networks: [investigations]
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 2s
+      timeout: 2s
+      retries: 20
+
+  opspilot-migrate:
+    <<: *opspilot-image
+    command: [.venv/bin/alembic, upgrade, head]
+    environment:
+      DATABASE_URL: *database-url
+    networks: [investigations]
+    depends_on:
+      opspilot-db:
+        condition: service_healthy
+
   opspilot:
-    build:
-      context: ../opspilot
+    <<: *opspilot-image
     secrets: [webhook_secret]
     environment:
+      DATABASE_URL: *database-url
       ALERTMANAGER_WEBHOOK_SECRET_FILE: /run/secrets/webhook_secret
-    networks: [monitoring]
+      OPERATOR_TOKEN: ${OPERATOR_TOKEN:-local-operator}
+    networks: [monitoring, investigations]
+    ports:
+      - "127.0.0.1:${OPSPILOT_PORT:-8000}:8000"
+    depends_on:
+      opspilot-migrate:
+        condition: service_completed_successfully
+
+  opspilot-mcp:
+    <<: *opspilot-image
+    command: [.venv/bin/uvicorn, app.mcp_server:app, --host, 0.0.0.0]
+    environment:
+      DATABASE_URL: *database-url
+      GITHUB_TOKEN: ${OPSPILOT_GITHUB_TOKEN:-}
+    networks: [monitoring, investigations]
+    depends_on:
+      opspilot-migrate:
+        condition: service_completed_successfully
+
+  opspilot-worker:
+    <<: *opspilot-image
+    command: [.venv/bin/arq, app.worker.WorkerSettings]
+    environment:
+      DATABASE_URL: *database-url
+      LLM_PROVIDER: ${LLM_PROVIDER:-replay}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_BASE_URL: ${LLM_BASE_URL:-}
+      LLM_COMPATIBLE_TOKEN_LIMIT_FIELD: ${LLM_COMPATIBLE_TOKEN_LIMIT_FIELD:-max_tokens}
+      LLM_MODEL_PRIMARY: ${LLM_MODEL_PRIMARY:-}
+      LLM_MODEL_FALLBACK: ${LLM_MODEL_FALLBACK:-}
+      LLM_INPUT_USD_PER_MTOK: ${LLM_INPUT_USD_PER_MTOK:-}
+      LLM_OUTPUT_USD_PER_MTOK: ${LLM_OUTPUT_USD_PER_MTOK:-}
+      LLM_FALLBACK_INPUT_USD_PER_MTOK: ${LLM_FALLBACK_INPUT_USD_PER_MTOK:-}
+      LLM_FALLBACK_OUTPUT_USD_PER_MTOK: ${LLM_FALLBACK_OUTPUT_USD_PER_MTOK:-}
+      LLM_DAILY_BUDGET_USD: ${LLM_DAILY_BUDGET_USD:-1.00}
+      OPSPILOT_DASHBOARD_URL: ${OPSPILOT_DASHBOARD_URL:-http://127.0.0.1:8000}
+      SLACK_WEBHOOK_URL: ${SLACK_WEBHOOK_URL:-}
+      LANGFUSE_HOST: ${LANGFUSE_HOST:-}
+      LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-}
+      LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}
+    networks: [investigations, model-egress]
+    depends_on:
+      opspilot-migrate:
+        condition: service_completed_successfully
+      opspilot-redis:
+        condition: service_healthy
+      opspilot-mcp:
+        condition: service_started
 
 secrets:
   webhook_secret:
     file: ../opspilot/.webhook-secret
+
+networks:
+  container-metrics:
+    internal: true
+  investigations:
+    internal: true
+  model-egress:
+
+volumes:
+  loki-data:
+  loki-ci:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: "size=256m,uid=10001,gid=10001,mode=0700"
+  alloy-data:
+  incident-data:

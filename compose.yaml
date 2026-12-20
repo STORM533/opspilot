@@ -1,0 +1,7 @@
+name: opspilot-demo
+include:
+  - path:
+      - ../messaging-app/compose.yaml
+      - ../messaging-app/compose.monitoring.yaml
+      - deploy/monitoring/compose.yaml
+    project_directory: ../messaging-app

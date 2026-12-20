@@ -1,0 +1,32 @@
+[
+  {
+    "alert": "MessagingMongoDown",
+    "metric": "mongo",
+    "samples": [
+      "0"
+    ],
+    "expected": "mongo_unavailable",
+    "http_failures": 20,
+    "sample_at": "2026-12-20T14:58:58.026000+00:00"
+  },
+  {
+    "alert": "MessagingRedisDown",
+    "metric": "redis",
+    "samples": [
+      "0"
+    ],
+    "expected": "redis_unavailable",
+    "http_failures": 18,
+    "sample_at": "2026-12-20T14:58:03.026000+00:00"
+  },
+  {
+    "alert": "MessagingApiScrapeMissing",
+    "metric": "replicas",
+    "samples": [
+      "0"
+    ],
+    "expected": "replica_missing",
+    "http_failures": 20,
+    "sample_at": "2026-12-20T15:00:03.026000+00:00"
+  }
+]

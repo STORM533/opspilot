@@ -2,25 +2,51 @@ import logging
 import os
 from pathlib import Path
 from secrets import compare_digest
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal, get_args
+from uuid import UUID, uuid4
 
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Response
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from prometheus_client import (
+    CONTENT_TYPE_LATEST,
+    CollectorRegistry,
+    Gauge,
+    generate_latest,
+)
 from pydantic import AwareDatetime, BaseModel, Field
+from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
+
+from app.agent import Cause
+from app.config import database
+from app.evaluations import evaluate
+from app.safety import clean_text
+from app.store import ingest
+from app.telemetry import ALERT_METRICS
 
 app = FastAPI()
 logger = logging.getLogger("uvicorn.error")
 
 
 class Alert(BaseModel):
-    fingerprint: str = Field(min_length=1)
+    fingerprint: str = Field(min_length=1, max_length=128)
     status: Literal["firing", "resolved"]
-    labels: dict[str, str]
+    labels: dict[str, str] = Field(max_length=64)
+    annotations: dict[str, str] = Field(default_factory=dict, max_length=32)
     startsAt: AwareDatetime
+    endsAt: AwareDatetime | None = None
 
 
 class AlertGroup(BaseModel):
     version: Literal["4"]
-    alerts: list[Alert] = Field(min_length=1)
+    alerts: list[Alert] = Field(min_length=1, max_length=100)
+
+
+class Feedback(BaseModel):
+    verdict: Literal["correct", "wrong", "partial"]
+    expected_cause: Cause | None = None
+    note: str = Field(default="", max_length=1000)
 
 
 def authenticate(authorization: Annotated[str | None, Header()] = None) -> None:
@@ -39,19 +65,240 @@ def authenticate(authorization: Annotated[str | None, Header()] = None) -> None:
         raise HTTPException(401, "Invalid webhook credentials")
 
 
+def operator(authorization: Annotated[str | None, Header()] = None) -> None:
+    secret = os.getenv("OPERATOR_TOKEN")
+    if (
+        not secret
+        or not authorization
+        or not compare_digest(authorization.encode(), f"Bearer {secret}".encode())
+    ):
+        raise HTTPException(401, "Operator token required")
+
+
 @app.get("/healthz")
 def health() -> dict[str, str]:
     return {"status": "ok"}
 
 
-@app.post("/webhooks/alertmanager", dependencies=[Depends(authenticate)])
-def receive_alert(group: AlertGroup) -> dict[str, int]:
-    for alert in group.alerts:
-        logger.info(
-            "alertmanager status=%s alert=%r fingerprint=%r starts_at=%s",
-            alert.status,
-            alert.labels.get("alertname", ""),
-            alert.fingerprint,
-            alert.startsAt.isoformat(),
+@app.get("/readyz")
+async def readiness() -> dict[str, str]:
+    try:
+        async with database().connect() as connection:
+            await connection.execute(text("SELECT 1 FROM incidents LIMIT 1"))
+    except (KeyError, SQLAlchemyError) as exc:
+        raise HTTPException(503, "Incident store unavailable") from exc
+    return {"status": "ready"}
+
+
+@app.get("/operations")
+async def operations() -> dict[str, Any]:
+    async with database().connect() as connection:
+        age = await connection.scalar(
+            text("SELECT extract(epoch FROM now()-max(seen_at)) FROM worker_heartbeat")
         )
+    return {
+        "heartbeat_age_seconds": float(age) if age is not None else None,
+        "worker_healthy": age is not None and age < 30,
+        "causes": get_args(Cause),
+    }
+
+
+@app.get("/metrics")
+async def metrics() -> Response:
+    registry = CollectorRegistry()
+    heartbeat = Gauge("opspilot_heartbeat_timestamp", "Latest worker heartbeat", registry=registry)
+    incidents = Gauge("opspilot_incidents", "Incident count", ["status"], registry=registry)
+    tokens = Gauge("opspilot_persisted_tokens", "Model tokens in persisted runs", registry=registry)
+    cost = Gauge("opspilot_persisted_cost_usd", "Cost in persisted runs", registry=registry)
+    duration = Gauge(
+        "opspilot_mean_time_to_report_seconds",
+        "Mean elapsed time from accepted alert to finished report",
+        registry=registry,
+    )
+    async with database().connect() as connection:
+        heartbeat.set(
+            await connection.scalar(
+                text("""
+            SELECT COALESCE(max(extract(epoch FROM seen_at)), 0) FROM worker_heartbeat
+        """)
+            )
+        )
+        result = await connection.execute(
+            text("""
+            SELECT CASE WHEN resolved_at IS NULL THEN 'open' ELSE 'resolved' END status,
+                   count(*) AS total FROM incidents GROUP BY 1
+        """)
+        )
+        for status, total in result:
+            incidents.labels(status=status).set(total)
+        model_stats = await connection.execute(
+            text("""
+            SELECT COALESCE(sum(tokens), 0), COALESCE(sum(cost_usd), 0),
+                   COALESCE(avg(extract(epoch FROM finished_at - received_at)), 0)
+            FROM runs JOIN incidents USING (id) WHERE finished_at IS NOT NULL
+        """)
+        )
+        total_tokens, total_cost, mean_duration = model_stats.one()
+        tokens.set(total_tokens)
+        cost.set(total_cost)
+        duration.set(mean_duration)
+    return Response(generate_latest(registry), media_type=CONTENT_TYPE_LATEST)
+
+
+@app.post("/webhooks/alertmanager", dependencies=[Depends(authenticate)])
+async def receive_alert(group: AlertGroup) -> dict[str, int]:
+    try:
+        await ingest(database(), [alert.model_dump() for alert in group.alerts])
+    except (KeyError, SQLAlchemyError) as exc:
+        logger.warning("Incident storage unavailable during alert delivery")
+        raise HTTPException(503, "Incident store unavailable") from exc
     return {"received": len(group.alerts)}
+
+
+INCIDENT_QUERY = """
+    SELECT incidents.id, incidents.labels, started_at, received_at, resolved_at,
+        runs.status AS run_status, runs.provider, runs.model, runs.tokens, runs.steps,
+        runs.prompt_version, runs.cost_usd, runs.report, runs.finished_at
+    FROM incidents LEFT JOIN runs ON runs.id = incidents.id
+"""
+
+
+@app.get("/incidents")
+async def incidents(
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> list[dict[str, Any]]:
+    async with database().connect() as connection:
+        result = await connection.execute(
+            text(
+                INCIDENT_QUERY
+                + " ORDER BY received_at DESC, incidents.id LIMIT :limit OFFSET :offset"
+            ),
+            {"limit": limit, "offset": offset},
+        )
+        return [dict(row) for row in result.mappings()]
+
+
+@app.get("/incidents/{incident_id}")
+async def incident(incident_id: UUID) -> dict[str, Any]:
+    async with database().connect() as connection:
+        row = await connection.execute(
+            text(INCIDENT_QUERY + " WHERE incidents.id = :id"), {"id": incident_id}
+        )
+        result = row.mappings().one_or_none()
+        if result is None:
+            raise HTTPException(404, "Incident not found")
+        return dict(result)
+
+
+@app.get("/runs/{run_id}/trace")
+async def trace(run_id: UUID) -> list[dict[str, Any]]:
+    async with database().connect() as connection:
+        value = await connection.scalar(
+            text("SELECT trace FROM runs WHERE id = :id"), {"id": run_id}
+        )
+        if value is None:
+            raise HTTPException(404, "Run not found")
+        return list(value)
+
+
+@app.post(
+    "/incidents/{incident_id}/feedback",
+    dependencies=[Depends(operator)],
+    status_code=201,
+)
+async def feedback(incident_id: UUID, data: Feedback) -> dict[str, UUID]:
+    identifier = uuid4()
+    async with database().begin() as connection:
+        written = await connection.scalar(
+            text("""
+            INSERT INTO feedback (id, run_id, verdict, note, expected_cause)
+            SELECT :id, id, :verdict, :note,
+              CASE WHEN :verdict='correct' THEN report->>'cause_code'
+                   ELSE CAST(:expected AS text) END FROM runs WHERE id = :run AND report IS NOT NULL
+            RETURNING id
+        """),
+            {
+                "id": identifier,
+                "run": incident_id,
+                "verdict": data.verdict,
+                "expected": data.expected_cause,
+                "note": clean_text(data.note),
+            },
+        )
+        if written is None:
+            raise HTTPException(404, "Completed report not found")
+    return {"id": identifier}
+
+
+@app.get("/feedback", dependencies=[Depends(operator)])
+async def export_feedback() -> list[dict[str, Any]]:
+    async with database().connect() as connection:
+        result = await connection.execute(
+            text("""
+            SELECT feedback.id, run_id, verdict, note, expected_cause,
+                   feedback.created_at, labels, report
+            FROM feedback JOIN runs ON run_id = runs.id JOIN incidents ON runs.id = incidents.id
+            ORDER BY feedback.created_at DESC LIMIT 1000
+        """)
+        )
+        return [dict(row) for row in result.mappings()]
+
+
+@app.get("/feedback/cases", dependencies=[Depends(operator)])
+async def export_cases() -> list[dict[str, Any]]:
+    """Only export the latest labelled review and minimal numeric telemetry."""
+    async with database().connect() as connection:
+        rows = await connection.execute(
+            text("""
+            SELECT DISTINCT ON (run_id) feedback.id, labels->>'alertname' AS alert,
+                   expected_cause, trace
+            FROM feedback JOIN runs ON run_id=runs.id JOIN incidents ON runs.id=incidents.id
+            ORDER BY run_id,feedback.created_at DESC,feedback.id DESC LIMIT 1000
+        """)
+        )
+    cases = []
+    for identifier, alert, expected, trace in rows:
+        if expected not in get_args(Cause) or alert not in ALERT_METRICS:
+            continue
+        metric = ALERT_METRICS[alert]
+        samples = next(
+            (
+                entry["result"].get("values", [])
+                for entry in trace
+                if entry["tool"] == "metrics" and entry["result"].get("metric") == metric
+            ),
+            None,
+        )
+        if samples is None:
+            continue
+        failures = next(
+            (entry["result"].get("matches", 0) for entry in trace if entry["tool"] == "logs"), 0
+        )
+        cases.append(
+            dict(
+                name=f"review-{identifier}",
+                alert=alert,
+                samples=samples,
+                http_failures=failures,
+                expected=expected,
+            )
+        )
+    return cases
+
+
+@app.post("/evals/run", dependencies=[Depends(operator)])
+async def run_evaluations() -> dict[str, Any]:
+    return await evaluate("replay")
+
+
+dashboard = Path(os.getenv("DASHBOARD_DIR", "dashboard/dist"))
+if (dashboard / "assets").is_dir():
+    app.mount("/assets", StaticFiles(directory=dashboard / "assets"), name="dashboard-assets")
+
+
+@app.get("/", include_in_schema=False)
+async def dashboard_page() -> FileResponse:
+    if not (dashboard / "index.html").is_file():
+        raise HTTPException(404, "Dashboard build unavailable")
+    return FileResponse(dashboard / "index.html")

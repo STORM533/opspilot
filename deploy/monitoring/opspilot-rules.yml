@@ -1,0 +1,10 @@
+groups:
+  - name: opspilot
+    rules:
+      - alert: OpsPilotWorkerSilent
+        expr: time() - opspilot_heartbeat_timestamp > 600
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: OpsPilot worker heartbeat is stale.

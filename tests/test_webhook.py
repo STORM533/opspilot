@@ -1,3 +1,5 @@
+from unittest.mock import AsyncMock
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -32,6 +34,9 @@ def test_alert_delivery(
     authorization: str | None,
     expected: int,
 ) -> None:
+    monkeypatch.setattr("app.main.database", lambda: object())
+    intake = AsyncMock()
+    monkeypatch.setattr("app.main.ingest", intake)
     monkeypatch.delenv("ALERTMANAGER_WEBHOOK_SECRET", raising=False)
     if secret is not None:
         monkeypatch.setenv("ALERTMANAGER_WEBHOOK_SECRET", secret)
@@ -40,6 +45,9 @@ def test_alert_delivery(
     assert response.status_code == expected
     if expected == 200:
         assert response.json() == {"received": 1}
+        intake.assert_awaited_once()
+    else:
+        intake.assert_not_called()
 
 
 def test_invalid_alert_group(monkeypatch: pytest.MonkeyPatch) -> None:
