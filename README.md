@@ -74,7 +74,8 @@ endpoint. A fallback model uses the same provider and its own price settings.
 | `gemini` | Native Gemini generateContent API with a Gemini API key. |
 
 After updating `.env`, run `docker compose up -d opspilot-worker` to apply
-the worker settings. The next alert uses the configured provider. The trace
+the worker settings. The next alert uses the configured provider. Re-run the
+Redis rehearsal to exercise the live path. The trace
 records the API mode and model. The worker reserves estimated cost before a
 request and reconciles the run total when usage is present. [Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create) · [Claude Messages](https://platform.claude.com/docs/en/api/messages/create) · [Gemini generateContent](https://ai.google.dev/api/generate-content)
 

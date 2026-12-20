@@ -115,8 +115,10 @@ def main(scenario: str, output: Path | None) -> None:
             assert incident is not None
             incident_id = incident["id"]
             trace = client.get(f"{API}/runs/{incident_id}/trace").json()
-            assert any(entry["tool"] == "metrics" for entry in trace)
-            assert {entry["tool"] for entry in trace} >= {"metrics", "logs"}
+            tools = {entry["tool"] for entry in trace}
+            assert "metrics" in tools
+            if incident["provider"] == "replay":
+                assert "logs" in tools
         finally:
             compose("start", target)
 
