@@ -7,19 +7,6 @@ x-opspilot-image: &opspilot-image
     context: ../opspilot
 
 services:
-  app:
-    depends_on:
-      alloy:
-        condition: service_started
-    logging:
-      driver: syslog
-      options:
-        syslog-address: "udp://127.0.0.1:${OPSPILOT_SYSLOG_PORT:-15140}"
-        syslog-format: rfc5424micro
-        tag: "{{.Name}}"
-        mode: non-blocking
-        max-buffer-size: 1m
-
   prometheus:
     networks: [container-metrics]
     volumes: !override
@@ -51,8 +38,7 @@ services:
     volumes:
       - ../opspilot/deploy/monitoring/config.alloy:/etc/alloy/config.alloy:ro
       - alloy-data:/var/lib/alloy
-    networks: [monitoring]
-    ports: ["127.0.0.1:${OPSPILOT_SYSLOG_PORT:-15140}:1514/udp"]
+    networks: [monitoring, container-metrics]
 
   grafana:
     volumes: !override
@@ -72,6 +58,18 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
     networks: [container-metrics]
+
+  opspilot-log-forwarder:
+    <<: *opspilot-image
+    command: [.venv/bin/python, -u, -m, app.log_forwarder]
+    user: "0:0"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks: [container-metrics]
+    depends_on: [alloy, loki, app]
 
   opspilot-db:
     image: postgres:16-alpine
@@ -104,7 +102,19 @@ services:
       DATABASE_URL: *database-url
     networks: [investigations]
     depends_on:
-      opspilot-db:
+      opspilot-log-forwarder:
+    <<: *opspilot-image
+    command: [.venv/bin/python, -u, -m, app.log_forwarder]
+    user: "0:0"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks: [container-metrics]
+    depends_on: [alloy, loki, app]
+
+  opspilot-db:
         condition: service_healthy
 
   opspilot:
