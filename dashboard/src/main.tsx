@@ -22,6 +22,7 @@ interface Incident {
   finished_at: string | null;
   resolved_at: string | null;
   run_status: string | null;
+  dead_letter_id: string | null;
   provider: string | null;
   model: string | null;
   tokens: number | null;
@@ -55,6 +56,7 @@ async function request<T>(url: string, options?: RequestInit): Promise<T> {
 }
 
 function status(item: Incident) {
+  if (item.dead_letter_id) return "Investigation failed";
   if (item.resolved_at) return "Resolved";
   if (item.report?.escalate) return "Escalated";
   if (item.run_status === "complete") return "Diagnosed";
@@ -95,6 +97,24 @@ function IncidentDetail({ item, token, causes }: {
     };
   }, [item.id, Boolean(report)]);
 
+  const [retryState, setRetryState] = useState<"idle" | "pending" | "queued">("idle");
+  async function retryInvestigation() {
+    if (!item.dead_letter_id || retryState !== "idle") return;
+    setRetryState("pending");
+    setNotice("");
+    try {
+      await request("/dead-letters/" + item.dead_letter_id + "/retry", {
+        method: "POST",
+        headers: { Authorization: "Bearer " + token },
+      });
+      setRetryState("queued");
+      setNotice("Investigation requeued.");
+    } catch (error) {
+      setRetryState("idle");
+      setNotice(error instanceof Error ? error.message : "Retry failed.");
+    }
+  }
+
   async function submitFeedback(verdict: string) {
     try {
       await request("/incidents/" + item.id + "/feedback", {
@@ -125,6 +145,17 @@ function IncidentDetail({ item, token, causes }: {
           {item.resolved_at && " · Resolved " + timestamp(item.resolved_at)}
         </p>
       </div>
+      {item.dead_letter_id && (
+        <section>
+          <h3>Automatic retries stopped</h3>
+          <p>Retry after checking the worker. This uses the configured provider and may incur model charges.</p>
+          <button disabled={retryState !== "idle" || !token} onClick={() => void retryInvestigation()}>
+            {retryState === "pending" ? "Requeueing…" : retryState === "queued" ? "Requeued" : "Retry investigation"}
+          </button>
+          {!token && <p className="muted">Enter the operator token to retry.</p>}
+          {notice && <p role="status">{notice}</p>}
+        </section>
+      )}
       {report ? (
         <>
           <section className="report">
@@ -211,7 +242,7 @@ function IncidentDetail({ item, token, causes }: {
               </details>
             ))}
           </section>
-          <section>
+          {!item.dead_letter_id && <section>
             <h3>Review diagnosis</h3>
             <label htmlFor="expected">Expected cause for a partial or wrong diagnosis</label>
             <select id="expected" value={expected}
@@ -243,7 +274,7 @@ function IncidentDetail({ item, token, causes }: {
               ))}
             </div>
             <p aria-live="polite">{notice}</p>
-          </section>
+          </section>}
         </>
       ) : (
         <p className="muted">
@@ -406,7 +437,7 @@ function App() {
               ))}
             </aside>
             {item ? (
-              <IncidentDetail key={item.id} item={item} token={token} causes={operations?.causes ?? []} />
+              <IncidentDetail key={item.dead_letter_id ?? item.id} item={item} token={token} causes={operations?.causes ?? []} />
             ) : (
               <article className="detail">
                 <h2>Incident report</h2>

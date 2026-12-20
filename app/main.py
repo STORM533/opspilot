@@ -22,7 +22,7 @@ from app.agent import Cause
 from app.config import database
 from app.evaluations import evaluate
 from app.safety import clean_text
-from app.store import ingest
+from app.store import ingest, retry_letter
 from app.telemetry import ALERT_METRICS
 
 app = FastAPI()
@@ -107,6 +107,8 @@ async def operations() -> dict[str, Any]:
 async def metrics() -> Response:
     registry = CollectorRegistry()
     heartbeat = Gauge("opspilot_heartbeat_timestamp", "Latest worker heartbeat", registry=registry)
+    letters = Gauge("opspilot_dead_letters", "Unretried failed investigations", registry=registry)
+    oldest = Gauge("opspilot_oldest_pending_timestamp", "Oldest outstanding job", registry=registry)
     incidents = Gauge("opspilot_incidents", "Incident count", ["status"], registry=registry)
     tokens = Gauge("opspilot_persisted_tokens", "Model tokens in persisted runs", registry=registry)
     cost = Gauge("opspilot_persisted_cost_usd", "Cost in persisted runs", registry=registry)
@@ -116,6 +118,19 @@ async def metrics() -> Response:
         registry=registry,
     )
     async with database().connect() as connection:
+        letters.set(
+            await connection.scalar(
+                text("SELECT count(*) FROM dead_letters WHERE retried_at IS NULL")
+            )
+        )
+        oldest.set(
+            await connection.scalar(
+                text("""
+            SELECT COALESCE(extract(epoch FROM min(created_at)),0)
+            FROM runs WHERE status IN ('queued','running')
+        """)
+            )
+        )
         heartbeat.set(
             await connection.scalar(
                 text("""
@@ -158,9 +173,34 @@ async def receive_alert(group: AlertGroup) -> dict[str, int]:
 INCIDENT_QUERY = """
     SELECT incidents.id, incidents.labels, started_at, received_at, resolved_at,
         runs.status AS run_status, runs.provider, runs.model, runs.tokens, runs.steps,
-        runs.prompt_version, runs.cost_usd, runs.report, runs.finished_at
+        runs.prompt_version, runs.cost_usd, runs.report, runs.finished_at,
+        dead_letters.id AS dead_letter_id
     FROM incidents LEFT JOIN runs ON runs.id = incidents.id
+    LEFT JOIN dead_letters ON dead_letters.run_id=runs.id AND dead_letters.retried_at IS NULL
 """
+
+
+@app.get("/dead-letters", dependencies=[Depends(operator)])
+async def dead_letters(
+    limit: Annotated[int, Query(ge=1, le=100)] = 50, offset: Annotated[int, Query(ge=0)] = 0
+) -> list[dict[str, Any]]:
+    async with database().connect() as connection:
+        rows = await connection.execute(
+            text("""
+            SELECT id,run_id,failed_at,reason,attempts FROM dead_letters
+            WHERE retried_at IS NULL ORDER BY failed_at,id LIMIT :limit OFFSET :offset
+        """),
+            {"limit": limit, "offset": offset},
+        )
+        return [dict(row) for row in rows.mappings()]
+
+
+@app.post("/dead-letters/{letter_id}/retry", dependencies=[Depends(operator)], status_code=202)
+async def retry_dead_letter(letter_id: UUID) -> dict[str, UUID]:
+    run_id = await retry_letter(database(), letter_id)
+    if run_id is None:
+        raise HTTPException(409, "Dead letter unavailable or already retried")
+    return {"run_id": run_id}
 
 
 @app.get("/incidents")
@@ -216,6 +256,9 @@ async def feedback(incident_id: UUID, data: Feedback) -> dict[str, UUID]:
             SELECT :id, id, :verdict, :note,
               CASE WHEN :verdict='correct' THEN report->>'cause_code'
                    ELSE CAST(:expected AS text) END FROM runs WHERE id = :run AND report IS NOT NULL
+              AND NOT EXISTS (
+                SELECT 1 FROM dead_letters WHERE run_id=runs.id AND retried_at IS NULL
+              )
             RETURNING id
         """),
             {

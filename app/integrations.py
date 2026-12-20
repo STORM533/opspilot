@@ -6,9 +6,46 @@ from uuid import UUID
 
 import httpx
 
-from app.agent import PROMPT_VERSION, Investigation
+from app.agent import FAULTS, PROMPT_VERSION, Investigation, supports
+from app.telemetry import ALERT_METRICS
 
 logger = logging.getLogger(__name__)
+
+
+def slack_summary(run: Investigation, severity: str) -> str:
+    """Only publish verified numbers and local descriptions, never incoming prose."""
+    level = severity.lower()
+    if level not in {
+        "critical",
+        "warning",
+        "info",
+        "error",
+        "high",
+        "medium",
+        "low",
+        "p0",
+        "p1",
+        "p2",
+        "p3",
+    }:
+        level = "unknown"
+    cause = "Unknown · operator review needed"
+    evidence = "No confirmed metric"
+    report = run.report
+    if report and report.cause_code != "unknown":
+        cited = {item.tool_call_id for item in report.evidence}
+        for entry in run.trace:
+            if entry["tool"] != "metrics" or entry["id"] not in cited:
+                continue
+            result = entry["result"]
+            metric = next((m for m in ALERT_METRICS.values() if m == result.get("metric")), None)
+            if metric and supports(metric, result) and FAULTS[metric][1] == report.cause_code:
+                cause = FAULTS[metric][2]
+                numbers = [int(float(value)) for value in result["values"]]
+                value = min(numbers) if metric in ("redis", "mongo", "replicas") else max(numbers)
+                evidence = f"{metric} = {value} (tool {entry['id']})"
+                break
+    return f"OpsPilot · {level.upper()}\n{cause}\nEvidence · {evidence}"
 
 
 async def publish(
@@ -16,8 +53,9 @@ async def publish(
     run: Investigation,
     started: datetime,
     finished: datetime,
+    *,
+    severity: str = "unknown",
 ) -> None:
-    root_cause = run.report.cause_code if run.report else "unknown"
     slack_url = os.getenv("SLACK_WEBHOOK_URL")
     dashboard_url = os.getenv("OPSPILOT_DASHBOARD_URL", "http://127.0.0.1:8000")
     langfuse_url = os.getenv("LANGFUSE_HOST")
@@ -33,7 +71,7 @@ async def publish(
                     slack_url,
                     json={
                         "text": (
-                            f"OpsPilot investigation · {root_cause}\n"
+                            f"{slack_summary(run, severity)}\n"
                             f"{dashboard_url.rstrip('/')}/?incident={run_id}"
                         ),
                         "mrkdwn": False,
@@ -52,7 +90,9 @@ async def publish(
                     json=trace_payload(run_id, run, started, finished),
                 )
                 response.raise_for_status()
-                if response.json().get("partialSuccess", {}).get("rejectedSpans"):
+                body = response.json() if response.content else {}
+                partial = body.get("partialSuccess", {}) if isinstance(body, dict) else None
+                if not isinstance(partial, dict) or partial.get("rejectedSpans", 0) not in (0, "0"):
                     logger.warning("Langfuse rejected investigation trace %s", run_id)
             except (httpx.HTTPError, ValueError):
                 logger.warning("Langfuse delivery failed for investigation %s", run_id)
@@ -66,6 +106,7 @@ def trace_payload(
 ) -> dict[str, Any]:
     attributes = {
         "langfuse.trace.name": "opspilot-investigation",
+        "opspilot.cause_code": run.report.cause_code if run.report else "unknown",
         "opspilot.provider": run.provider,
         "opspilot.model": run.model,
         "opspilot.prompt_version": PROMPT_VERSION,

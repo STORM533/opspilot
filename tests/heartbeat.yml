@@ -1,0 +1,71 @@
+rule_files:
+  - ../deploy/monitoring/opspilot-rules.yml
+evaluation_interval: 5s
+tests:
+  - name: Last heartbeat at minute one, restored at minute twelve
+    interval: 1m
+    input_series:
+      - series: 'opspilot_heartbeat_timestamp{job="opspilot"}'
+        values: '60+0x11 720'
+      - series: 'opspilot_oldest_pending_timestamp{job="opspilot"}'
+        values: '0+0x12'
+    alert_rule_test:
+      - eval_time: 10m55s
+        alertname: OpsPilotWorkerSilent
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: OpsPilotWorkerSilent
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: OpsPilot worker heartbeat is at least ten minutes old.
+      - eval_time: 12m
+        alertname: OpsPilotWorkerSilent
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: OpsPilotInvestigationStalled
+        exp_alerts: []
+  - name: Missing exporter, no heartbeat yet, then first worker check-in
+    interval: 1m
+    input_series:
+      - series: 'opspilot_heartbeat_timestamp{job="opspilot"}'
+        values: '_x11 0 720'
+    alert_rule_test:
+      - eval_time: 9m55s
+        alertname: OpsPilotHeartbeatMissing
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: OpsPilotHeartbeatMissing
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: OpsPilot has exported no worker heartbeat for ten minutes.
+      - eval_time: 11m
+        alertname: OpsPilotHeartbeatMissing
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: OpsPilot has exported no worker heartbeat for ten minutes.
+      - eval_time: 12m
+        alertname: OpsPilotHeartbeatMissing
+        exp_alerts: []
+  - name: Queue stalled despite a healthy dispatcher
+    interval: 1m
+    input_series:
+      - series: 'opspilot_heartbeat_timestamp{job="opspilot"}'
+        values: '0+60x12'
+      - series: 'opspilot_oldest_pending_timestamp{job="opspilot"}'
+        values: '60+0x11 0'
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: OpsPilotWorkerSilent
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: OpsPilotInvestigationStalled
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: An OpsPilot investigation has waited at least ten minutes.
+      - eval_time: 12m
+        alertname: OpsPilotInvestigationStalled
+        exp_alerts: []

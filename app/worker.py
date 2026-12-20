@@ -1,4 +1,5 @@
 import json
+import logging
 import os
 from datetime import UTC, datetime
 from typing import Any
@@ -7,11 +8,11 @@ from uuid import UUID, uuid4
 from arq.connections import RedisSettings
 from arq.cron import cron
 
-from app.agent import PROMPT_VERSION, Investigation, run_investigation, unknown
+from app.agent import PROMPT_VERSION, run_investigation, unknown
 from app.config import database
 from app.integrations import publish
 from app.mcp_client import read_mcp
-from app.store import claim, dispatch, finish
+from app.store import claim, dispatch, fail_attempt, finish
 
 
 async def deliver(ctx: dict[str, Any]) -> None:
@@ -21,15 +22,20 @@ async def deliver(ctx: dict[str, Any]) -> None:
 async def investigate(ctx: dict[str, Any], identifier: str) -> None:
     run_id, lease = UUID(identifier), uuid4()
     db = database()
-    incident = await claim(db, run_id, lease)
+    mode = os.getenv("LLM_PROVIDER", "replay")
+    incident = await claim(db, run_id, lease, mode=mode)
     if incident is None:
         return
     started = datetime.now(UTC)
-    mode = os.getenv("LLM_PROVIDER", "replay")
-    if incident["attempts"] > 1 and mode != "replay":
-        run = Investigation(mode, "unavailable", report=unknown("Previous run interrupted"))
-    else:
+    try:
         run = await run_investigation(db, incident, read_mcp, mode=mode)
+    except Exception as exc:
+        # Keep provider bodies and telemetry out of logs and the dead-letter queue.
+        await fail_attempt(db, run_id, lease)
+        logging.getLogger(__name__).error(
+            "Investigation %s failed (%s)", run_id, type(exc).__name__
+        )
+        return
 
     report = run.report or unknown("The investigation ended without a report")
     written = await finish(
@@ -50,7 +56,13 @@ async def investigate(ctx: dict[str, Any], identifier: str) -> None:
     )
 
     if written:
-        await publish(run_id, run, started, datetime.now(UTC))
+        await publish(
+            run_id,
+            run,
+            started,
+            datetime.now(UTC),
+            severity=incident["labels"].get("severity", "unknown"),
+        )
 
 
 class WorkerSettings:

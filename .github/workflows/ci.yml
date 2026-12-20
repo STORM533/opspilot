@@ -112,6 +112,12 @@ jobs:
       - run: chmod 644 .webhook-secret
       - run: docker compose config --quiet
       - run: docker compose up -d --build
+      - name: Check heartbeat thresholds and recovery with Prometheus
+        run: |
+          docker run --rm --entrypoint /bin/promtool \
+            -v "$PWD/tests/heartbeat.yml:/suite/tests/heartbeat.yml:ro" \
+            -v "$PWD/deploy/monitoring/opspilot-rules.yml:/suite/deploy/monitoring/opspilot-rules.yml:ro" \
+            "$(docker inspect -f '{{.Image}}' "$(docker compose ps -q prometheus)")" test rules /suite/tests/heartbeat.yml
       - name: Verify live MCP container metrics
         run: docker compose exec -T opspilot-worker .venv/bin/python - < scripts/verify_mcp.py
       - name: Rehearse Redis outage
@@ -120,6 +126,8 @@ jobs:
         run: uv run --locked python scripts/compose_rehearsal.py --scenario mongo --output mongo-capture.json
       - name: Rehearse replica loss
         run: uv run --locked python scripts/compose_rehearsal.py --scenario replicas --output replica-capture.json
+      - name: Verify stalled worker alert delivery and recovery
+        run: uv run --locked python scripts/verify_heartbeat.py
       - run: uv run --locked python scripts/verify_delivery.py
       - uses: actions/upload-artifact@v4
         with:
