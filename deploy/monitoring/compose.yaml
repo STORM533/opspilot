@@ -29,7 +29,7 @@ services:
     command: [-config.file=/etc/loki/opspilot.yml]
     volumes:
       - ../opspilot/deploy/monitoring/loki.yml:/etc/loki/opspilot.yml:ro
-      - loki-data:/loki
+      - ${OPSPILOT_LOKI_VOLUME:-loki-data}:/loki
     networks: [monitoring, container-metrics]
 
   alloy:
@@ -173,5 +173,11 @@ networks:
 
 volumes:
   loki-data:
+  loki-ci:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: "size=256m,uid=10001,gid=10001,mode=0700"
   alloy-data:
   incident-data:

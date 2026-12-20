@@ -104,6 +104,10 @@ from the operator-authenticated `/feedback/cases` endpoint and pass the
 result to `--reviews`. Use [the timing trial](scripts/triage_trial.py) with
 the three Compose captures to compare operator and worker triage.
 CI runs the crash and feedback tests with temporary PostgreSQL and Redis services.
+The disposable Compose job uses a 256 MiB tmpfs for Loki to isolate its
+write-ahead log from runner disk pressure. Local runs keep the persistent
+`loki-data` volume. Loki throttles writes on a nearly full filesystem even
+when its readiness endpoint responds successfully.
 
 For a live baseline, the CLI needs a migrated PostgreSQL database and provider
 settings exported into its environment. With Compose running, the following

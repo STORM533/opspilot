@@ -88,6 +88,9 @@ jobs:
   compose:
     runs-on: ubuntu-latest
     timeout-minutes: 18
+    env:
+      # Loki stops writes above 90% disk usage on some hosted runners.
+      OPSPILOT_LOKI_VOLUME: loki-ci
     defaults:
       run:
         working-directory: opspilot

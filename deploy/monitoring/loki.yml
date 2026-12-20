@@ -12,6 +12,9 @@ common:
   ring:
     kvstore:
       store: inmemory
+ingester:
+  wal:
+    dir: /loki/wal
 schema_config:
   configs:
     - from: 2024-01-01
