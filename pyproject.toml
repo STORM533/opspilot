@@ -16,7 +16,15 @@ dependencies = [
 ]
 
 [dependency-groups]
-dev = ["httpx2", "mypy", "pre-commit", "pytest", "ruff"]
+dev = [
+    "cryptography>=51.0.1",
+    "httpx2",
+    "mypy",
+    "pre-commit",
+    "pytest",
+    "ruff",
+    "websockets>=17.4",
+]
 
 [tool.ruff]
 line-length = 100

@@ -113,7 +113,7 @@ async def finish(db: AsyncEngine, run_id: UUID, lease: UUID, values: dict[str, A
                 prompt_version = :prompt_version, steps = :steps, tokens = :tokens,
                 cost_usd = :cost, finished_at = now(),
                 lease_token = NULL, lease_expires_at = NULL
-            WHERE id = :id AND lease_token = :lease
+            WHERE id = :id AND lease_token = :lease AND lease_expires_at > now()
             RETURNING id
         """),
             {**values, "id": run_id, "lease": lease},

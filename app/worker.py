@@ -60,4 +60,4 @@ class WorkerSettings:
     max_jobs = 3
     job_timeout = 100
     keep_result = 0
-    max_tries = 1
+    max_tries = 2
