@@ -1,32 +1,31 @@
-discovery.docker "messaging" {
-	host             = "unix:///var/run/docker.sock"
-	refresh_interval = "5s"
-
-	filter {
-		name   = "label"
-		values = ["com.docker.compose.project=opspilot-demo", "com.docker.compose.service=app"]
-	}
-}
-
 discovery.relabel "replica" {
-	targets = discovery.docker.messaging.targets
+	targets = []
 
 	rule {
-		source_labels = ["__meta_docker_container_name"]
-		regex         = "/(.*)"
+		source_labels = ["__syslog_message_app_name"]
+		regex         = "(opspilot-demo-app-[0-9]+)"
 		target_label  = "replica"
 	}
 }
 
-loki.source.docker "messaging" {
-	host       = "unix:///var/run/docker.sock"
-	targets    = discovery.relabel.replica.output
-	labels     = {service_name = "messaging-api"}
-	forward_to = [loki.process.requests.receiver]
+loki.source.syslog "messaging" {
+	listener {
+		address       = "0.0.0.0:1514"
+		protocol      = "udp"
+		syslog_format = "rfc5424"
+		labels        = {service_name = "messaging-api"}
+	}
+	relabel_rules = discovery.relabel.replica.rules
+	forward_to    = [loki.process.requests.receiver]
 }
 
 loki.process "requests" {
 	forward_to = [loki.write.local.receiver]
+
+	stage.replace {
+		expression = `^([^{]+)\{`
+		replace    = ""
+	}
 
 	stage.json {
 		drop_malformed = true

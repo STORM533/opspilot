@@ -106,8 +106,9 @@ measures those inputs. Live-model accuracy needs a separate observed run.
 The dashboard binds to local loopback. Alertmanager authenticates with a
 shared secret. Operator writes use the operator token. The worker invokes
 fixed MCP tools with bounded arguments, and the tool service removes
-sensitive log fields before returning data. Alloy and the container metrics
-exporter use the Docker socket, which grants access to the local Docker
+sensitive log fields before returning data. Docker forwards app logs to Alloy via
+loopback UDP syslog on port 1514 (override with `OPSPILOT_SYSLOG_PORT`).
+UDP delivery is best effort. Only the container metrics exporter uses the Docker socket, which grants access to the local Docker
 daemon. Run the Compose demo on a trusted local Docker host. The metrics
 exporter issues Docker GET requests for the Messaging API replicas and
 publishes health, restart count, CPU cores, and cgroup memory to Prometheus.
