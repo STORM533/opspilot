@@ -26,7 +26,7 @@ async def investigate(ctx: dict[str, Any], identifier: str) -> None:
         return
     started = datetime.now(UTC)
     mode = os.getenv("LLM_PROVIDER", "replay")
-    if incident["attempts"] > 1 and mode == "openai":
+    if incident["attempts"] > 1 and mode != "replay":
         run = Investigation(mode, "unavailable", report=unknown("Previous run interrupted"))
     else:
         run = await run_investigation(db, incident, read_mcp, mode=mode)

@@ -3,8 +3,8 @@
 | Milestone | Build status | Evidence and remaining checks |
 | --- | --- | --- |
 | M1 Observability | Collector and Grafana provisioning built | Native Loki and Alloy configuration validation passed. Compose definition validates. GitHub Actions retrieved real request logs from each of the three replicas. |
-| M2 Agent core | Durable intake, queue, report, and provider selection built | GitHub Actions produced and resolved a cited incident during a real Redis outage. The rehearsal used a simulated Messaging App scrape target and a synthetic Loki readiness record. The real OpenAI demonstration needs configured credentials and prices. |
-| M3 Read-only MCP | Allowlisted metrics, logs, Actions history, status, and runbook tools built | Native MCP served two real backend queries in the investigation. GitHub deploy-history access needs a read-only credential. Container resource and restart collection remains open. |
+| M2 Agent core | Durable intake, queue, report, and provider selection built | The Compose outage rehearsal passed in replay mode. Compatible, Anthropic, and Gemini requests pass mocked transport checks. Live model verification awaits provider configuration. |
+| M3 Read-only MCP | Allowlisted metrics, logs, Actions history, container status, and runbook tools built | The Compose check verifies health, CPU, memory, and restart counts through MCP. The public release-history query retrieved run 50368573574 without credentials. |
 | M4 Reliability and faults | Bounded worker, lease recovery, provider fallback, and circuit breaker built | Native fixture covers Redis. Compose rehearsal supports Redis, MongoDB, and replica loss. Broader live fault captures and forced worker-crash rehearsal remain open. |
 | M5 Dashboard and evals | Dashboard, feedback, replay suite, and optional Slack and Langfuse adapters built | The React build passed. Chromium verified incident selection, evidence links, feedback, and replay results. Forty deterministic cases passed, with three steps per run. Live-model baseline, manual timing comparison, and external integration checks remain open. |
 | M6 Delivery | Local Compose packaging and automated rehearsal built | Deployment is pending discussion. The Kubernetes deployment, rollback evidence, and final video remain open. |
@@ -42,5 +42,4 @@ The study materials begin with the [guided walkthrough](../study/START-HERE.md).
 
 Eight concurrent webhook deliveries of the same alert converged on one
 run in a native PostgreSQL check. A late resolve for that episode kept
-the newer episode open. The OpenAI request and response shapes were
-verified with a mocked SDK transport.
+the newer episode open. Live model adapters were verified with mocked HTTP transports.

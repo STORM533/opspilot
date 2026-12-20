@@ -48,6 +48,8 @@ jobs:
       - run: docker compose up -d --build
       - name: Rehearse Redis outage
         run: uv run --locked python scripts/compose_rehearsal.py --output redis-capture.json
+      - name: Verify live MCP container metrics
+        run: docker compose exec -T opspilot-worker .venv/bin/python - < scripts/verify_mcp.py
       - name: Rehearse MongoDB outage
         run: uv run --locked python scripts/compose_rehearsal.py --scenario mongo --output mongo-capture.json
       - name: Rehearse replica loss

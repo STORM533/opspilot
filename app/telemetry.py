@@ -1,10 +1,12 @@
 import json
+import math
 import os
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, cast
 
 import httpx
 from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.config import database
 from app.safety import clean_text
@@ -28,8 +30,8 @@ METRICS: dict[str, str] = {
     "http_errors": "messaging:http_5xx:ratio5m",
     "delivery": "max(messaging:delivery:p95_seconds)",
     "connections": 'sum(ws_connections_active{job="messaging-api"})',
-    "cpu": 'sum(rate(process_cpu_seconds_total{job="messaging-api"}[5m]))',
-    "memory": 'sum(process_resident_memory_bytes{job="messaging-api"})',
+    "cpu": 'sum(opspilot_container_cpu_cores{job="opspilot-containers"})',
+    "memory": 'sum(opspilot_container_memory_bytes{job="opspilot-containers"})',
 }
 ALERT_METRICS: dict[str, Metric] = {
     "MessagingRedisDown": "redis",
@@ -104,43 +106,79 @@ async def logs(at: datetime, minutes: int) -> dict[str, Any]:
 
 async def deploys(at: datetime, minutes: int) -> dict[str, Any]:
     token = os.getenv("GITHUB_TOKEN")
-    if not token:
-        return {"error": "GitHub deploy credentials unavailable"}
+    headers = {"Accept": "application/vnd.github+json"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    end = at.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    start = (at - timedelta(minutes=minutes)).astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     async with httpx.AsyncClient(timeout=5) as client:
         response = await client.get(
             "https://api.github.com/repos/STORM533/messaging-app"
             "/actions/workflows/release-aws.yml/runs",
-            headers={
-                "Authorization": f"Bearer {token}",
-                "Accept": "application/vnd.github+json",
-            },
-            params={
-                "per_page": 5,
-                "created": f"{(at - timedelta(minutes=minutes)).isoformat()}..{at.isoformat()}",
-            },
+            headers=headers,
+            params={"per_page": 5, "created": f"{start}..{end}"},
         )
         response.raise_for_status()
     return {
         "runs": [
             {
+                "run_id": int(row["id"]),
                 "sha": clean_text(str(row["head_sha"]))[:40],
-                "status": clean_text(str(row["conclusion"]))[:32],
+                "status": clean_text(str(row["conclusion"] or row["status"]))[:32],
                 "started": clean_text(str(row["created_at"]))[:40],
             }
-            for row in response.json()["workflow_runs"]
+            for row in response.json()["workflow_runs"][:5]
         ]
     }
+
+
+CONTAINER_FIELDS = {
+    "opspilot_container_running": "running",
+    "opspilot_container_health": "health",
+    "opspilot_container_restarts": "restart_count",
+    "opspilot_container_cpu_cores": "cpu_cores",
+    "opspilot_container_memory_bytes": "memory_bytes",
+}
 
 
 async def status(at: datetime) -> dict[str, Any]:
+    names = "|".join(("up", *CONTAINER_FIELDS))
     async with httpx.AsyncClient(timeout=5) as client:
-        rows = await prometheus(client, 'up{job="messaging-api"}', at)
-    return {
-        "replicas": [
-            {"replica": index, "scrape_ok": row["value"][1] == "1"}
-            for index, row in enumerate(rows[:10], start=1)
-        ]
-    }
+        rows = await prometheus(client, f'{{job="opspilot-containers",__name__=~"{names}"}}', at)
+    collector_up = any(row["metric"]["__name__"] == "up" and row["value"][1] == "1" for row in rows)
+    if not collector_up:
+        return {"error": "Container telemetry unavailable"}
+    replicas: dict[int, dict[str, Any]] = {}
+    for row in rows:
+        labels = row["metric"]
+        field = CONTAINER_FIELDS.get(labels["__name__"])
+        replica = labels.get("replica", "")
+        if field is None or replica not in tuple(str(number) for number in range(1, 11)):
+            continue
+        value = float(row["value"][1])
+        if not math.isfinite(value) or value < 0:
+            continue
+        record = replicas.setdefault(
+            int(replica),
+            {
+                "replica": int(replica),
+                "running": None,
+                "health": "unknown",
+                "restart_count": None,
+                "cpu_cores": None,
+                "memory_bytes": None,
+            },
+        )
+        if field == "health":
+            if value == 1 and labels.get("state") in {"healthy", "unhealthy", "starting"}:
+                record[field] = labels["state"]
+        elif field == "running":
+            record[field] = value == 1
+        elif field in {"restart_count", "memory_bytes"}:
+            record[field] = int(value)
+        else:
+            record[field] = value
+    return {"sample_at": at.isoformat(), "replicas": [replicas[key] for key in sorted(replicas)]}
 
 
 async def runbooks(metric_name: Metric) -> dict[str, Any]:
@@ -169,5 +207,5 @@ async def read(tool: Tool, metric_name: Metric, at: datetime, minutes: int) -> d
             case "runbooks":
                 value = await runbooks(metric_name)
         return bounded(value)
-    except (httpx.HTTPError, KeyError, ValueError, TypeError):
+    except (httpx.HTTPError, SQLAlchemyError, KeyError, ValueError, TypeError):
         return {"error": f"{tool} data unavailable"}

@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.agent import Cause, Read, run_investigation
 from app.config import database
+from app.providers import PROVIDERS
 from app.telemetry import ALERT_METRICS, Metric, Tool
 
 
@@ -144,7 +145,7 @@ async def evaluate(mode: str, db: AsyncEngine | None = None) -> dict[str, Any]:
 
 
 async def cli(mode: str, output: str | None, baseline: float | None) -> bool:
-    db = database() if mode == "openai" else None
+    db = database() if mode != "replay" else None
     try:
         result = await evaluate(mode, db)
     finally:
@@ -166,7 +167,7 @@ async def cli(mode: str, output: str | None, baseline: float | None) -> bool:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--mode", choices=("replay", "openai"), default="replay")
+    parser.add_argument("--mode", choices=("replay", *PROVIDERS), default="replay")
     parser.add_argument("--output")
     parser.add_argument("--baseline", type=float)
     args = parser.parse_args()

@@ -56,20 +56,27 @@ sanitized trace with its expected cause.
 The webhook file must be readable by the two demo containers and is ignored
 by Git. Keep it in the local checkout.
 
-## OpenAI demo
+## Model provider setup
 
-Default Compose and CI use the deterministic replay provider. Replay in
-Compose reads live telemetry. The evaluation runner supplies fixed telemetry
-for tests.
+Compose and CI default to deterministic replay, which needs zero model
+credentials. Compose replay reads live telemetry. The evaluation runner
+supplies fixed telemetry for tests.
 
-For the real investigation, use a gitignored `.env` with
-`LLM_PROVIDER=openai`, an OpenAI API key, the selected model ID, and that
-model's current input and output prices per million tokens. Set the fallback
-model and its prices together if you want fallback. Rerun
-`docker compose up -d --build` and reproduce the Redis exercise. The worker
-reserves estimated cost before requests and uses returned usage when
-available. The trace identifies the provider and model. See the
-[OpenAI structured outputs guide](https://developers.openai.com/api/docs/guides/structured-outputs).
+To enable a live model, copy `.env.example` to the gitignored `.env` and fill in
+`LLM_PROVIDER`, `LLM_API_KEY`, `LLM_MODEL_PRIMARY`, and the input and output
+prices per million tokens for that model. Use zero prices for a free local
+endpoint. A fallback model uses the same provider and its own price settings.
+
+| `LLM_PROVIDER` | Endpoint |
+| --- | --- |
+| `compatible` | Set `LLM_BASE_URL` to the API base URL, including its version prefix when required. OpsPilot appends `/chat/completions`. Set `LLM_COMPATIBLE_TOKEN_LIMIT_FIELD=max_completion_tokens` for APIs that use that field. |
+| `anthropic` | Native Claude Messages API with an Anthropic API key. |
+| `gemini` | Native Gemini generateContent API with a Gemini API key. |
+
+After updating `.env`, run `docker compose up -d opspilot-worker` to apply
+the worker settings. The next alert uses the configured provider. The trace
+records the API mode and model. The worker reserves estimated cost before a
+request and reconciles the run total when usage is present. [Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create) · [Claude Messages](https://platform.claude.com/docs/en/api/messages/create) · [Gemini generateContent](https://ai.google.dev/api/generate-content)
 
 The worker can send a Slack summary when `SLACK_WEBHOOK_URL` is set. Set the
 three `LANGFUSE_*` values to export timing, model, token, and cost metadata
@@ -91,15 +98,21 @@ npm --prefix dashboard run build
 
 The replay cases cover the initial Redis, MongoDB, and scrape diagnosis
 rules and verify escalation for ambiguous symptoms. The replay score
-measures those inputs. Live OpenAI accuracy needs a separate observed run.
+measures those inputs. Live-model accuracy needs a separate observed run.
 
 ## Security and operations
 
 The dashboard binds to local loopback. Alertmanager authenticates with a
 shared secret. Operator writes use the operator token. The worker invokes
 fixed MCP tools with bounded arguments, and the tool service removes
-sensitive log fields before returning data. Only Alloy mounts the Docker
-socket. Use that collector on a trusted local Docker host.
+sensitive log fields before returning data. Alloy and the container metrics
+exporter use the Docker socket, which grants access to the local Docker
+daemon. Run the Compose demo on a trusted local Docker host. The metrics
+exporter issues Docker GET requests for the Messaging API replicas and
+publishes health, restart count, CPU cores, and cgroup memory to Prometheus.
+The MCP server and worker receive telemetry through HTTP services and
+have no Docker socket mount. Public deploy history works without a token.
+`OPSPILOT_GITHUB_TOKEN` optionally supplies a read-only Actions credential.
 
 The [progress tracker](docs/PROGRESS.md) records implementation and observed
 checks. Start with the [study folder](study/START-HERE.md) for a guided tour.

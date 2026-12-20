@@ -14,8 +14,8 @@ def database() -> AsyncEngine:
     return engine(os.environ["DATABASE_URL"])
 
 
-def decimal_setting(name: str, default: str) -> Decimal:
+def decimal_setting(name: str, default: str, *, allow_zero: bool = False) -> Decimal:
     value = Decimal(os.getenv(name, default))
-    if not value.is_finite() or value <= 0:
-        raise ValueError(f"{name} must be positive and finite")
+    if not value.is_finite() or value < 0 or (value == 0 and not allow_zero):
+        raise ValueError(f"{name} must contain a valid finite price or budget")
     return value

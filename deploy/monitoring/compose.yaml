@@ -8,6 +8,7 @@ x-opspilot-image: &opspilot-image
 
 services:
   prometheus:
+    networks: [container-metrics]
     volumes: !override
       - ./infra/monitoring/prometheus/rules.yml:/etc/prometheus/rules.yml:ro
       - ../opspilot/deploy/monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
@@ -47,6 +48,17 @@ services:
       - ./infra/monitoring/grafana/dashboards/messaging.json:/etc/grafana/dashboards/messaging.json:ro
       - ../opspilot/deploy/monitoring/grafana/loki.yml:/etc/grafana/provisioning/datasources/loki.yml:ro
       - ../opspilot/deploy/monitoring/grafana/requests.json:/etc/grafana/dashboards/requests.json:ro
+
+  opspilot-container-metrics:
+    <<: *opspilot-image
+    command: [.venv/bin/uvicorn, app.container_metrics:app, --host, 0.0.0.0]
+    user: "0:0"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks: [container-metrics]
 
   opspilot-db:
     image: postgres:16-alpine
@@ -113,7 +125,9 @@ services:
     environment:
       DATABASE_URL: *database-url
       LLM_PROVIDER: ${LLM_PROVIDER:-replay}
-      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_BASE_URL: ${LLM_BASE_URL:-}
+      LLM_COMPATIBLE_TOKEN_LIMIT_FIELD: ${LLM_COMPATIBLE_TOKEN_LIMIT_FIELD:-max_tokens}
       LLM_MODEL_PRIMARY: ${LLM_MODEL_PRIMARY:-}
       LLM_MODEL_FALLBACK: ${LLM_MODEL_FALLBACK:-}
       LLM_INPUT_USD_PER_MTOK: ${LLM_INPUT_USD_PER_MTOK:-}
@@ -140,6 +154,8 @@ secrets:
     file: ../opspilot/.webhook-secret
 
 networks:
+  container-metrics:
+    internal: true
   investigations:
     internal: true
   model-egress:
