@@ -80,10 +80,22 @@ async def main() -> None:
         ) as engine,
         httpx.AsyncClient(timeout=4) as alloy,
     ):
+        ready = False
         while True:
             try:
+                if not ready:
+                    health = await alloy.get("http://loki:3100/ready")
+                    if health.status_code != 200:
+                        print("Waiting for Loki readiness", health.status_code)
+                        await asyncio.sleep(2)
+                        continue
+                    ready = True
+                    print("Loki ready")
                 await ship(engine, alloy, positions)
-            except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+            except httpx.HTTPError as exc:
+                print("Log transfer failed", type(exc).__name__, exc.request.url.host)
+                ready = False
+            except (ValueError, KeyError, TypeError) as exc:
                 print("Log transfer failed", type(exc).__name__)
             await asyncio.sleep(1)
 

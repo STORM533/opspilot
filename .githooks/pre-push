@@ -1,0 +1,8 @@
+#!/bin/sh
+# Refuse direct pushes, force pushes and deletion of the default branch.
+while read -r local_ref local_oid remote_ref remote_oid; do
+    if [ "$remote_ref" = refs/heads/main ]; then
+        echo 'Push a feature branch and merge through a checked pull request.' >&2
+        exit 1
+    fi
+done

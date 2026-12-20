@@ -97,9 +97,12 @@ npm --prefix dashboard ci
 npm --prefix dashboard run build
 ```
 
-The [fault lab](study/M4.md) covers nine isolated faults and a decoy.
-Compose captures Redis, MongoDB and replica outages. The [evaluation guide](study/M5.md)
-explains the 40-case gate, feedback export and operator timing trial.
+The [fault lab](scripts/fault_lab.py) covers nine isolated faults and a decoy.
+Compose captures Redis, MongoDB and replica outages. The [evaluation runner](app/evaluations.py)
+checks 30 labelled cases and ten hostile inputs. Export reviewed corrections
+from the operator-authenticated `/feedback/cases` endpoint and pass the
+result to `--reviews`. Use [the timing trial](scripts/triage_trial.py) with
+the three Compose captures to compare operator and worker triage.
 CI runs the crash and feedback tests with temporary PostgreSQL and Redis services.
 
 For a live baseline, the CLI needs a migrated PostgreSQL database and provider
@@ -135,5 +138,9 @@ The MCP server and worker receive telemetry through HTTP services and
 have no Docker socket mount. Public deploy history works without a token.
 `OPSPILOT_GITHUB_TOKEN` optionally supplies a read-only Actions credential.
 
-The [progress tracker](docs/PROGRESS.md) records implementation and observed
-checks. Start with the [study folder](study/START-HERE.md) for a guided tour.
+## Contributing
+
+Open a pull request and wait for the Python and Compose checks.
+To enable the local direct-push guard in a fresh clone, run
+`git config --local core.hooksPath .githooks` if you do not already use
+a custom hook directory.
