@@ -69,18 +69,29 @@ def main(scenario: str, output: Path | None) -> None:
             raise RuntimeError(f"Expected three API replicas, found {len(replicas)}")
 
         for index in range(1, 4):
-            request_id = compose(
-                "exec",
-                "-T",
-                "--index",
-                str(index),
-                "app",
-                "node",
-                "-e",
-                "fetch('http://127.0.0.1:3000/health')"
-                ".then(response => console.log(response.headers.get('x-request-id')))",
-            )
-            result = wait_for(lambda: request_log(client, request_id), "Loki request ID")
+            request_ids: list[str] = []
+
+            def collected_request() -> list[dict[str, Any]]:
+                request_id = compose(
+                    "exec",
+                    "-T",
+                    "--index",
+                    str(index),
+                    "app",
+                    "node",
+                    "-e",
+                    "fetch('http://127.0.0.1:3000/health')"
+                    ".then(response => console.log(response.headers.get('x-request-id')))",
+                )
+                request_ids.append(request_id)
+                # Check recent IDs as Alloy batches logs and can attach after the first probe.
+                for recent in request_ids[-5:]:
+                    result = request_log(client, recent)
+                    if result:
+                        return result
+                return []
+
+            result = wait_for(collected_request, f"Loki request log from API replica {index}")
             assert all(entry["stream"]["service_name"] == "messaging-api" for entry in result)
 
         original = {item["id"] for item in incident_list(client)}

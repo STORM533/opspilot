@@ -3,13 +3,19 @@
 import asyncio
 from datetime import UTC, datetime
 
+import httpx
+
 from app.mcp_client import read_mcp
 
 
 async def main() -> None:
     async with asyncio.timeout(90):
         while True:
-            result = await read_mcp("status", "replicas", datetime.now(UTC), 5)
+            try:
+                result = await read_mcp("status", "replicas", datetime.now(UTC), 5)
+            except (httpx.HTTPError, ExceptionGroup):
+                await asyncio.sleep(2)
+                continue
             replicas = result.get("replicas", [])
             if len(replicas) == 3 and all(
                 row["health"] == "healthy"

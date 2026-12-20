@@ -33,13 +33,16 @@ services:
     networks: [monitoring]
 
   alloy:
-    image: grafana/alloy:v1.12.2
+    image: grafana/alloy:v1.21.2
     command: [run, --storage.path=/var/lib/alloy, /etc/alloy/config.alloy]
     volumes:
       - ../opspilot/deploy/monitoring/config.alloy:/etc/alloy/config.alloy:ro
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - alloy-data:/var/lib/alloy
     networks: [monitoring]
+    depends_on:
+      app:
+        condition: service_started
 
   grafana:
     volumes: !override

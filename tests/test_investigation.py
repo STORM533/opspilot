@@ -10,6 +10,7 @@ import pytest
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.agent import Investigation, run_investigation
+from app.safety import clean_text
 from app.telemetry import Metric, Tool
 
 
@@ -185,3 +186,11 @@ def test_exported_trace_contains_run_metadata_without_telemetry() -> None:
     assert "opspilot.model" in serialized
     assert "deterministic-v1" in serialized
     assert "private log record" not in serialized
+
+
+def test_google_keys_are_removed_from_telemetry() -> None:
+    auth_key = "AQ." + "a" * 48
+    standard_key = "AIza" + "b" * 35
+    assert clean_text(f"Seen credentials {auth_key} {standard_key}") == (
+        "Seen credentials [redacted] [redacted]"
+    )

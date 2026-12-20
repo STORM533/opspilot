@@ -2,7 +2,7 @@ import re
 
 SENSITIVE = re.compile(
     r"(?i)\b(?:bearer\s+|(?:token|password|api[_-]?key)\s*[:=]\s*)[^\s,;]+"
-    r"|\b(?:sk-[\w-]{10,}|gh[opsu]_[\w]{10,})"
+    r"|\b(?:sk-[\w-]{10,}|gh[opsu]_[\w]{10,}|AQ\.[A-Za-z0-9_-]{32,}|AIza[A-Za-z0-9_-]{35})"
     r"|\b[\w.+-]+@[\w.-]+\.[a-z]{2,}\b"
     r"|\b(?:\d{1,3}\.){3}\d{1,3}(?=\b)"
     r"|(?<![\w:])(?:[a-f0-9]{0,4}:){2,}[a-f0-9:]{0,39}(?![\w:])"
