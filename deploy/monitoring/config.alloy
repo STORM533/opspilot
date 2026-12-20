@@ -1,44 +1,9 @@
-loki.source.syslog "api" {
-  listener {
-    address = "0.0.0.0:1514"
-    protocol = "udp"
-    syslog_format = "rfc5424"
-    labels = {service_name = "messaging-api"}
+loki.source.api "requests" {
+  http {
+    listen_address = "0.0.0.0"
+    listen_port = 3500
   }
-  relabel_rules = loki.relabel.replica.rules
-  forward_to = [loki.process.requests.receiver]
-}
-
-loki.relabel "replica" {
-  forward_to = []
-  rule {
-    source_labels = ["__syslog_message_app_name"]
-    target_label = "replica"
-  }
-}
-
-loki.process "requests" {
   forward_to = [loki.write.local.receiver]
-  stage.json {
-    drop_malformed = true
-    expressions = {
-      event = "event",
-      request = "to_string({event: event, requestId: requestId, method: method, route: route, status: status, durationMs: durationMs})",
-    }
-  }
-  stage.labels {
-    values = {event = ""}
-  }
-  stage.match {
-    selector = "{service_name=\"messaging-api\",event!=\"http_request\"}"
-    action = "drop"
-  }
-  stage.label_drop {
-    values = ["event"]
-  }
-  stage.output {
-    source = "request"
-  }
 }
 
 loki.write "local" {

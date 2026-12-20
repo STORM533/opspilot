@@ -75,7 +75,7 @@ async def sample(client: httpx.AsyncClient, identifier: str, replica: int) -> Co
     return container
 
 
-async def collect(client: httpx.AsyncClient) -> list[Container]:
+async def discover(client: httpx.AsyncClient) -> dict[int, str]:
     response = await client.get(
         "containers/json",
         params={
@@ -101,6 +101,11 @@ async def collect(client: httpx.AsyncClient) -> list[Container]:
             and all(char in "0123456789abcdef" for char in identifier)
         ):
             targets[int(replica)] = identifier
+    return targets
+
+
+async def collect(client: httpx.AsyncClient) -> list[Container]:
+    targets = await discover(client)
     samples = await asyncio.gather(
         *(sample(client, identifier, replica) for replica, identifier in sorted(targets.items()))
     )
