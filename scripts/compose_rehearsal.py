@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 from collections.abc import Callable
+from datetime import datetime
 from pathlib import Path
 from time import monotonic, sleep
 from typing import Any
@@ -137,6 +138,11 @@ def main(scenario: str, output: Path | None) -> None:
                 json.dumps(
                     {
                         "scenario": scenario,
+                        "provider": incident["provider"],
+                        "triage_seconds": (
+                            datetime.fromisoformat(incident["finished_at"])
+                            - datetime.fromisoformat(incident["received_at"])
+                        ).total_seconds(),
                         "alert": alert,
                         "expected_cause": cause,
                         "report": incident["report"],

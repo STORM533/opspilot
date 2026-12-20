@@ -277,3 +277,15 @@ pre {
     padding-block: 24px;
   }
 }
+
+#expected {
+  display: block;
+  width: 100%;
+  padding: .65rem;
+  border: 1px solid #c7d5cc;
+  border-radius: 7px;
+  background: white;
+  color: inherit;
+  font: inherit;
+  margin: .5rem 0 1rem;
+}

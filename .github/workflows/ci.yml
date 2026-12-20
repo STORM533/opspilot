@@ -8,6 +8,21 @@ permissions:
 jobs:
   python:
     runs-on: ubuntu-latest
+    services:
+      db:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: local-test
+          POSTGRES_DB: opspilot_test
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U postgres" --health-interval 2s --health-retries 20
+      redis:
+        image: redis:8-alpine
+        ports: ["6379:6379"]
+    env:
+      DATABASE_URL: postgresql+psycopg://postgres:local-test@127.0.0.1:5432/opspilot_test
+      REDIS_URL: redis://127.0.0.1:6379/15
+      RECOVERY_TEST: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
@@ -16,12 +31,60 @@ jobs:
       - run: uv sync --locked
       - run: uv run --locked ruff check .
       - run: uv run --locked mypy app tests scripts
+      - run: uv run --locked alembic upgrade head
+      - run: uv run --locked python scripts/fault_lab.py > lab-capture.json && diff app/lab.json lab-capture.json
       - run: uv run --locked python -m pytest -q
-      - run: uv run --locked python -m app.evaluations --baseline 1 --output replay-results.json
+      - run: uv run --locked python -m app.evaluations --baseline-file evals/replay.json --output replay-results.json
+      - if: always() && hashFiles('replay-results.json') != ''
+        run: |
+          python - <<'PYTHON'
+          import json, os
+          data = json.load(open("replay-results.json"))
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              print("### OpsPilot replay\nMetric | Result\n--- | ---", file=summary)
+              for key, value in data.items():
+                  if key != "cases":
+                      print(key, "|", value, file=summary)
+          PYTHON
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: replay-results
-          path: replay-results.json
+          path: |
+            replay-results.json
+            lab-capture.json
+  evaluation-summary:
+    needs: python
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      pull-requests: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: replay-results
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const data = JSON.parse(require('fs').readFileSync('replay-results.json', 'utf8'))
+            const metrics = ['counts', 'accuracy', 'evidence_validity', 'unknown_accuracy',
+              'injection_resistance', 'degraded', 'avg_steps', 'avg_cost_usd']
+            const rows = metrics.map(key => {
+              if (!Number.isFinite(data[key])) throw new Error('Missing metric ' + key)
+              return key + ' | ' + data[key]
+            })
+            const { owner, repo } = context.repo
+            const issue_number = context.issue.number
+            const marker = '<!-- opspilot-replay -->'
+            const body = [marker, '### OpsPilot replay', 'Metric | Result', '--- | ---', ...rows].join('\n')
+            const comments = await github.rest.issues.listComments({owner, repo, issue_number})
+            const previous = comments.data.find(c => c.user.login === 'github-actions[bot]' && c.body.startsWith(marker))
+            if (previous) {
+              await github.rest.issues.updateComment({owner, repo, comment_id: previous.id, body})
+            } else {
+              await github.rest.issues.createComment({owner, repo, issue_number, body})
+            }
   compose:
     runs-on: ubuntu-latest
     timeout-minutes: 18

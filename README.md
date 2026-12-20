@@ -92,14 +92,30 @@ uv sync --locked
 uv run --locked ruff check .
 uv run --locked mypy app tests scripts
 uv run --locked python -m pytest -q
-uv run --locked python -m app.evaluations --baseline 1
+uv run --locked python -m app.evaluations --baseline-file evals/replay.json
 npm --prefix dashboard ci
 npm --prefix dashboard run build
 ```
 
-The replay cases cover the initial Redis, MongoDB, and scrape diagnosis
-rules and verify escalation for ambiguous symptoms. The replay score
-measures those inputs. Live-model accuracy needs a separate observed run.
+The [fault lab](study/M4.md) covers nine isolated faults and a decoy.
+Compose captures Redis, MongoDB and replica outages. The [evaluation guide](study/M5.md)
+explains the 40-case gate, feedback export and operator timing trial.
+CI runs the crash and feedback tests with temporary PostgreSQL and Redis services.
+
+For a live baseline, the CLI needs a migrated PostgreSQL database and provider
+settings exported into its environment. With Compose running, the following
+uses the worker's configured provider and budget. Live requests consume quota.
+
+```sh
+docker compose exec -T opspilot-worker sh -c '
+  .venv/bin/python -m app.evaluations --mode "$LLM_PROVIDER" --rpm 14 --output /tmp/live.json'
+docker compose cp opspilot-worker:/tmp/live.json /tmp/live.json
+```
+
+Adjust the rate for your project. The runner waits for the circuit breaker
+and retries a provider failure once per case. Steps, cost and duration include
+that retry. The evaluation duration includes pacing and is separate from
+the incident timeline.
 
 ## Security and operations
 

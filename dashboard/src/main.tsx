@@ -19,6 +19,7 @@ interface Incident {
   id: string;
   labels: Record<string, string>;
   received_at: string;
+  finished_at: string | null;
   resolved_at: string | null;
   run_status: string | null;
   provider: string | null;
@@ -30,10 +31,13 @@ interface Incident {
 }
 interface ToolResult {
   id: string;
+  elapsed_ms: number;
   tool: string;
   result: unknown;
 }
 interface Evaluation {
+  avg_steps: number;
+  avg_cost_usd: number;
   counts: number;
   accuracy: number;
   evidence_validity: number;
@@ -65,7 +69,12 @@ function timestamp(value: string) {
   });
 }
 
-function IncidentDetail({ item, token }: { item: Incident; token: string }) {
+function IncidentDetail({ item, token, causes }: {
+  item: Incident;
+  token: string;
+  causes: string[];
+}) {
+  const [expected, setExpected] = useState("");
   const [trace, setTrace] = useState<ToolResult[]>([]);
   const [notice, setNotice] = useState("");
   const [note, setNote] = useState("");
@@ -94,9 +103,10 @@ function IncidentDetail({ item, token }: { item: Incident; token: string }) {
           Authorization: "Bearer " + token,
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({ verdict, note }),
+        body: JSON.stringify({ verdict, note, expected_cause: expected || null }),
       });
       setNote("");
+      setExpected("");
       setNotice("Feedback saved.");
     } catch (error) {
       setNotice(error instanceof Error ? error.message : "Feedback failed.");
@@ -109,7 +119,9 @@ function IncidentDetail({ item, token }: { item: Incident; token: string }) {
         <span className="pill">{status(item)}</span>
         <h2>{item.labels.alertname || "Monitoring alert"}</h2>
         <p className="muted">
-          {timestamp(item.received_at)}
+          Received {timestamp(item.received_at)}
+          {item.finished_at && " · Report after " +
+            ((Date.parse(item.finished_at) - Date.parse(item.received_at)) / 1000).toFixed(2) + " s"}
           {item.resolved_at && " · Resolved " + timestamp(item.resolved_at)}
         </p>
       </div>
@@ -193,7 +205,7 @@ function IncidentDetail({ item, token }: { item: Incident; token: string }) {
             {trace.map((step) => (
               <details key={step.id} id={"tool-" + step.id}>
                 <summary>
-                  {step.id} · {step.tool}
+                  {step.id} · {step.tool} · {step.elapsed_ms} ms
                 </summary>
                 <pre>{JSON.stringify(step.result, null, 2)}</pre>
               </details>
@@ -201,6 +213,14 @@ function IncidentDetail({ item, token }: { item: Incident; token: string }) {
           </section>
           <section>
             <h3>Review diagnosis</h3>
+            <label htmlFor="expected">Expected cause for a partial or wrong diagnosis</label>
+            <select id="expected" value={expected}
+              onChange={(event) => setExpected(event.target.value)}>
+              <option value="">Leave unlabelled</option>
+              {causes.map((cause) => <option key={cause} value={cause}>
+                {cause.replaceAll("_", " ")}
+              </option>)}
+            </select>
             <label htmlFor="note">
               Note <span className="muted">(optional)</span>
             </label>
@@ -239,6 +259,11 @@ function App() {
   const [selected, setSelected] = useState(
     () => new URLSearchParams(window.location.search).get("incident") ?? "",
   );
+  const [operations, setOperations] = useState<{
+    causes: string[];
+    worker_healthy: boolean;
+    heartbeat_age_seconds: number | null;
+  } | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState("");
   const [token, setToken] = useState("");
@@ -251,7 +276,11 @@ function App() {
     let active = true;
     async function reload() {
       try {
-        const result = await request<Incident[]>("/incidents");
+        const [result, health] = await Promise.all([
+          request<Incident[]>("/incidents"),
+          request<typeof operations>("/operations").catch(() => null),
+        ]);
+        if (active) setOperations(health);
         if (active) {
           setItems(result);
           setError("");
@@ -323,7 +352,11 @@ function App() {
           <div>
             <h1>{page === "incidents" ? "Incidents" : "Evaluations"}</h1>
             <p className="muted">
-              Read-only investigations with operational evidence.
+              Read-only investigations · {operations?.worker_healthy
+                ? "Worker online"
+                : "Worker heartbeat missing or stale"}
+              {operations?.heartbeat_age_seconds != null &&
+                " · Last heartbeat " + Math.round(operations.heartbeat_age_seconds) + " s ago"}
             </p>
           </div>
           <label className="token">
@@ -373,7 +406,7 @@ function App() {
               ))}
             </aside>
             {item ? (
-              <IncidentDetail key={item.id} item={item} token={token} />
+              <IncidentDetail key={item.id} item={item} token={token} causes={operations?.causes ?? []} />
             ) : (
               <article className="detail">
                 <h2>Incident report</h2>
@@ -405,6 +438,10 @@ function App() {
                 <div>
                   <dt>Cases</dt>
                   <dd>{evaluation.counts}</dd>
+                </div>
+                <div>
+                  <dt>Mean steps / cost</dt>
+                  <dd>{evaluation.avg_steps.toFixed(1)} / ${evaluation.avg_cost_usd.toFixed(5)}</dd>
                 </div>
                 <div>
                   <dt>Accuracy</dt>

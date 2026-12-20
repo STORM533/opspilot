@@ -2,7 +2,7 @@ import logging
 import os
 from pathlib import Path
 from secrets import compare_digest
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, get_args
 from uuid import UUID, uuid4
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Response
@@ -18,10 +18,12 @@ from pydantic import AwareDatetime, BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.agent import Cause
 from app.config import database
 from app.evaluations import evaluate
 from app.safety import clean_text
 from app.store import ingest
+from app.telemetry import ALERT_METRICS
 
 app = FastAPI()
 logger = logging.getLogger("uvicorn.error")
@@ -43,6 +45,7 @@ class AlertGroup(BaseModel):
 
 class Feedback(BaseModel):
     verdict: Literal["correct", "wrong", "partial"]
+    expected_cause: Cause | None = None
     note: str = Field(default="", max_length=1000)
 
 
@@ -85,6 +88,19 @@ async def readiness() -> dict[str, str]:
     except (KeyError, SQLAlchemyError) as exc:
         raise HTTPException(503, "Incident store unavailable") from exc
     return {"status": "ready"}
+
+
+@app.get("/operations")
+async def operations() -> dict[str, Any]:
+    async with database().connect() as connection:
+        age = await connection.scalar(
+            text("SELECT extract(epoch FROM now()-max(seen_at)) FROM worker_heartbeat")
+        )
+    return {
+        "heartbeat_age_seconds": float(age) if age is not None else None,
+        "worker_healthy": age is not None and age < 30,
+        "causes": get_args(Cause),
+    }
 
 
 @app.get("/metrics")
@@ -196,14 +212,17 @@ async def feedback(incident_id: UUID, data: Feedback) -> dict[str, UUID]:
     async with database().begin() as connection:
         written = await connection.scalar(
             text("""
-            INSERT INTO feedback (id, run_id, verdict, note)
-            SELECT :id, id, :verdict, :note FROM runs WHERE id = :run AND report IS NOT NULL
+            INSERT INTO feedback (id, run_id, verdict, note, expected_cause)
+            SELECT :id, id, :verdict, :note,
+              CASE WHEN :verdict='correct' THEN report->>'cause_code'
+                   ELSE CAST(:expected AS text) END FROM runs WHERE id = :run AND report IS NOT NULL
             RETURNING id
         """),
             {
                 "id": identifier,
                 "run": incident_id,
                 "verdict": data.verdict,
+                "expected": data.expected_cause,
                 "note": clean_text(data.note),
             },
         )
@@ -217,12 +236,55 @@ async def export_feedback() -> list[dict[str, Any]]:
     async with database().connect() as connection:
         result = await connection.execute(
             text("""
-            SELECT feedback.id, run_id, verdict, note, feedback.created_at, labels, report
+            SELECT feedback.id, run_id, verdict, note, expected_cause,
+                   feedback.created_at, labels, report
             FROM feedback JOIN runs ON run_id = runs.id JOIN incidents ON runs.id = incidents.id
             ORDER BY feedback.created_at DESC LIMIT 1000
         """)
         )
         return [dict(row) for row in result.mappings()]
+
+
+@app.get("/feedback/cases", dependencies=[Depends(operator)])
+async def export_cases() -> list[dict[str, Any]]:
+    """Only export the latest labelled review and minimal numeric telemetry."""
+    async with database().connect() as connection:
+        rows = await connection.execute(
+            text("""
+            SELECT DISTINCT ON (run_id) feedback.id, labels->>'alertname' AS alert,
+                   expected_cause, trace
+            FROM feedback JOIN runs ON run_id=runs.id JOIN incidents ON runs.id=incidents.id
+            ORDER BY run_id,feedback.created_at DESC,feedback.id DESC LIMIT 1000
+        """)
+        )
+    cases = []
+    for identifier, alert, expected, trace in rows:
+        if expected not in get_args(Cause) or alert not in ALERT_METRICS:
+            continue
+        metric = ALERT_METRICS[alert]
+        samples = next(
+            (
+                entry["result"].get("values", [])
+                for entry in trace
+                if entry["tool"] == "metrics" and entry["result"].get("metric") == metric
+            ),
+            None,
+        )
+        if samples is None:
+            continue
+        failures = next(
+            (entry["result"].get("matches", 0) for entry in trace if entry["tool"] == "logs"), 0
+        )
+        cases.append(
+            dict(
+                name=f"review-{identifier}",
+                alert=alert,
+                samples=samples,
+                http_failures=failures,
+                expected=expected,
+            )
+        )
+    return cases
 
 
 @app.post("/evals/run", dependencies=[Depends(operator)])

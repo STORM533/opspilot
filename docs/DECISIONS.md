@@ -26,7 +26,7 @@ investigation queue.
 ## Replay by default
 
 Local and CI defaults use deterministic investigation decisions. Live demos
-opt into OpenAI and configure a price table before sending a request.
+opt into a configured model provider and configure a price table before sending a request.
 The agent reaches observability backends through MCP. The tool server
 handles query construction and truncation, and the API retains the trace
 for report review.
