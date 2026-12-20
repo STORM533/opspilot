@@ -50,13 +50,23 @@ def incident_list(client: httpx.Client) -> list[dict[str, Any]]:
     return list(response.json())
 
 
-def request_log(client: httpx.Client, request_id: str) -> list[dict[str, Any]]:
+def request_log(client: httpx.Client, ids: list[str], index: int) -> bool:
     response = client.get(
         f"{GRAFANA}/api/datasources/proxy/uid/messaging-loki/loki/api/v1/query_range",
-        params={"query": f'{{service_name="messaging-api"}} | json | requestId="{request_id}"'},
+        params={"query": '{service_name="messaging-api"}', "limit": 500},
     )
     response.raise_for_status()
-    return list(response.json()["data"]["result"])
+    streams = response.json()["data"]["result"]
+    if len(ids) % 5 == 0:
+        print("Loki replicas", [s["stream"].get("replica") for s in streams], flush=True)
+    for stream in streams:
+        if stream["stream"].get("replica") != f"opspilot-demo-app-{index}":
+            continue
+        for _, line in stream["values"]:
+            record = json.loads(line)
+            if record.get("requestId") in ids and record.get("route") == "/health":
+                return True
+    return False
 
 
 def main(scenario: str, output: Path | None) -> None:
@@ -71,7 +81,7 @@ def main(scenario: str, output: Path | None) -> None:
         for index in range(1, 4):
             request_ids: list[str] = []
 
-            def collected_request() -> list[dict[str, Any]]:
+            def collected_request() -> bool:
                 request_id = compose(
                     "exec",
                     "-T",
@@ -83,16 +93,12 @@ def main(scenario: str, output: Path | None) -> None:
                     "fetch('http://127.0.0.1:3000/health')"
                     ".then(response => console.log(response.headers.get('x-request-id')))",
                 )
+                if not request_id or request_id == "null":
+                    raise RuntimeError("Missing request ID")
                 request_ids.append(request_id)
-                # Check recent IDs as Alloy batches logs and can attach after the first probe.
-                for recent in request_ids[-5:]:
-                    result = request_log(client, recent)
-                    if result:
-                        return result
-                return []
+                return request_log(client, request_ids, index)
 
-            result = wait_for(collected_request, f"Loki request log from API replica {index}")
-            assert all(entry["stream"]["service_name"] == "messaging-api" for entry in result)
+            wait_for(collected_request, f"Loki request log from API replica {index}")
 
         original = {item["id"] for item in incident_list(client)}
         try:

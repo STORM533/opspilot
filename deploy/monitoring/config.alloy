@@ -1,60 +1,48 @@
-discovery.relabel "replica" {
-	targets = []
-
-	rule {
-		source_labels = ["__syslog_message_app_name"]
-		regex         = "(opspilot-demo-app-[0-9]+)"
-		target_label  = "replica"
-	}
+loki.source.syslog "api" {
+  listener {
+    address = "0.0.0.0:1514"
+    protocol = "udp"
+    syslog_format = "rfc5424"
+    labels = {service_name = "messaging-api"}
+  }
+  relabel_rules = loki.relabel.replica.rules
+  forward_to = [loki.process.requests.receiver]
 }
 
-loki.source.syslog "messaging" {
-	listener {
-		address       = "0.0.0.0:1514"
-		protocol      = "udp"
-		syslog_format = "rfc5424"
-		labels        = {service_name = "messaging-api"}
-	}
-	relabel_rules = discovery.relabel.replica.rules
-	forward_to    = [loki.process.requests.receiver]
+loki.relabel "replica" {
+  forward_to = []
+  rule {
+    source_labels = ["__syslog_message_app_name"]
+    target_label = "replica"
+  }
 }
 
 loki.process "requests" {
-	forward_to = [loki.write.local.receiver]
-
-	stage.replace {
-		expression = `^([^{]+)\{`
-		replace    = ""
-	}
-
-	stage.json {
-		drop_malformed = true
-		expressions    = {
-			event   = "event",
-			request = "to_string({event: event, requestId: requestId, method: method, route: route, status: status, durationMs: durationMs})",
-		}
-	}
-
-	stage.labels {
-		values = {event = ""}
-	}
-
-	stage.match {
-		selector = "{service_name=\"messaging-api\",event!=\"http_request\"}"
-		action   = "drop"
-	}
-
-	stage.label_drop {
-		values = ["event"]
-	}
-
-	stage.output {
-		source = "request"
-	}
+  forward_to = [loki.write.local.receiver]
+  stage.json {
+    drop_malformed = true
+    expressions = {
+      event = "event",
+      request = "to_string({event: event, requestId: requestId, method: method, route: route, status: status, durationMs: durationMs})",
+    }
+  }
+  stage.labels {
+    values = {event = ""}
+  }
+  stage.match {
+    selector = "{service_name=\"messaging-api\",event!=\"http_request\"}"
+    action = "drop"
+  }
+  stage.label_drop {
+    values = ["event"]
+  }
+  stage.output {
+    source = "request"
+  }
 }
 
 loki.write "local" {
-	endpoint {
-		url = "http://loki:3100/loki/api/v1/push"
-	}
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
 }

@@ -14,9 +14,11 @@ services:
     logging:
       driver: syslog
       options:
-        syslog-address: "udp://127.0.0.1:${OPSPILOT_SYSLOG_PORT:-1514}"
+        syslog-address: "udp://127.0.0.1:${OPSPILOT_SYSLOG_PORT:-15140}"
         syslog-format: rfc5424micro
         tag: "{{.Name}}"
+        mode: non-blocking
+        max-buffer-size: 1m
 
   prometheus:
     networks: [container-metrics]
@@ -44,13 +46,13 @@ services:
     networks: [monitoring]
 
   alloy:
-    image: grafana/alloy:v1.21.2
+    image: grafana/alloy:v1.12.2@sha256:f94b1c82957accb77cd11385fd5e3600758ef1b1ab79557c97319ad28590735a
     command: [run, --storage.path=/var/lib/alloy, /etc/alloy/config.alloy]
     volumes:
       - ../opspilot/deploy/monitoring/config.alloy:/etc/alloy/config.alloy:ro
       - alloy-data:/var/lib/alloy
     networks: [monitoring]
-    ports: ["127.0.0.1:${OPSPILOT_SYSLOG_PORT:-1514}:1514/udp"]
+    ports: ["127.0.0.1:${OPSPILOT_SYSLOG_PORT:-15140}:1514/udp"]
 
   grafana:
     volumes: !override
