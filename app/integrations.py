@@ -1,3 +1,4 @@
+import json
 import logging
 import os
 from datetime import datetime
@@ -55,6 +56,7 @@ async def publish(
     finished: datetime,
     *,
     severity: str = "unknown",
+    alert_name: str = "unknown",
 ) -> None:
     slack_url = os.getenv("SLACK_WEBHOOK_URL")
     dashboard_url = os.getenv("OPSPILOT_DASHBOARD_URL", "http://127.0.0.1:8000")
@@ -87,7 +89,7 @@ async def publish(
                     langfuse_url.rstrip("/") + "/api/public/otel/v1/traces",
                     auth=(public_key, secret_key),
                     headers={"x-langfuse-ingestion-version": "4"},
-                    json=trace_payload(run_id, run, started, finished),
+                    json=trace_payload(run_id, run, started, finished, alert_name=alert_name),
                 )
                 response.raise_for_status()
                 body = response.json() if response.content else {}
@@ -103,17 +105,29 @@ def trace_payload(
     run: Investigation,
     started: datetime,
     finished: datetime,
+    *,
+    alert_name: str = "unknown",
 ) -> dict[str, Any]:
+    # Restrict previews to known alert names and validated report fields.
+    alert = alert_name if alert_name in ALERT_METRICS else "unknown"
+    cause = run.report.cause_code if run.report else "unknown"
+    escalated = run.report is None or run.report.escalate
+    preview_input = json.dumps({"alert": alert, "metric": ALERT_METRICS.get(alert)})
+    preview_output = json.dumps({"cause_code": cause, "escalated": escalated})
     attributes = {
+        "langfuse.observation.input": preview_input,
+        "langfuse.observation.output": preview_output,
+        "langfuse.trace.input": preview_input,
+        "langfuse.trace.output": preview_output,
         "langfuse.trace.name": "opspilot-investigation",
-        "opspilot.cause_code": run.report.cause_code if run.report else "unknown",
+        "opspilot.cause_code": cause,
         "opspilot.provider": run.provider,
         "opspilot.model": run.model,
         "opspilot.prompt_version": PROMPT_VERSION,
         "opspilot.steps": str(run.steps),
         "opspilot.tokens": str(run.tokens),
         "opspilot.cost_usd": str(run.cost),
-        "opspilot.escalated": str(run.report is None or run.report.escalate).lower(),
+        "opspilot.escalated": str(escalated).lower(),
     }
     return {
         "resourceSpans": [

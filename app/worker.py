@@ -61,6 +61,7 @@ async def investigate(ctx: dict[str, Any], identifier: str) -> None:
             run,
             started,
             datetime.now(UTC),
+            alert_name=incident["labels"].get("alertname", "unknown"),
             severity=incident["labels"].get("severity", "unknown"),
         )
 

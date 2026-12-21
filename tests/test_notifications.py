@@ -63,7 +63,16 @@ def test_local_receivers(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCapt
             )
             assert run.report
             run.report.evidence[0].summary = "UNTRUSTED_SUMMARY"
-            asyncio.run(publish(run_id, run, now, datetime.now(UTC), severity="critical"))
+            asyncio.run(
+                publish(
+                    run_id,
+                    run,
+                    now,
+                    datetime.now(UTC),
+                    severity="critical",
+                    alert_name="MessagingRedisDown",
+                )
+            )
         finally:
             server.shutdown()
             thread.join(2)
@@ -79,6 +88,15 @@ def test_local_receivers(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCapt
     assert span["traceId"] == run_id.hex
     fields = {a["key"]: a["value"]["stringValue"] for a in span["attributes"]}
     assert fields["opspilot.cause_code"] == "redis_unavailable"
+    for prefix in ("langfuse.trace", "langfuse.observation"):
+        assert json.loads(fields[prefix + ".input"]) == {
+            "alert": "MessagingRedisDown",
+            "metric": "redis",
+        }
+        assert json.loads(fields[prefix + ".output"]) == {
+            "cause_code": "redis_unavailable",
+            "escalated": False,
+        }
     assert fields["opspilot.steps"] == "3"
     assert "rejected" not in caplog.text
     for value in ("RAW_LOG", "UNTRUSTED_SUMMARY", "private"):

@@ -181,11 +181,12 @@ def test_exported_trace_contains_run_metadata_without_telemetry() -> None:
 
     now = datetime.now(UTC)
     run = Investigation("replay", "deterministic-v1", trace=[{"result": "private log record"}])
-    payload = trace_payload(uuid4(), run, now, now)
+    payload = trace_payload(uuid4(), run, now, now, alert_name="untrusted alert")
     serialized = json.dumps(payload)
     assert "opspilot.model" in serialized
     assert "deterministic-v1" in serialized
     assert "private log record" not in serialized
+    assert "untrusted alert" not in serialized
 
 
 def test_google_keys_are_removed_from_telemetry() -> None:
