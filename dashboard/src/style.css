@@ -7,10 +7,10 @@
   --shade: #f7f8fc;
   --accent: #604ae2;
   --tint: #f0eeff;
-  --green: #087b60;
-  --amber: #bc5816;
-  --red: #be3b48;
-  --blue: #236cb6;
+  --green: #07664f;
+  --amber: #9c460d;
+  --red: #a22a37;
+  --blue: #175b9e;
   --shadow: 0 2px 4px #20245504, 0 1px 2px #1e223303;
   font:
     14px/1.5 "Inter Variable",
@@ -1011,7 +1011,13 @@ dialog::backdrop {
   padding: 25px;
 }
 @media (max-width: 1080px) {
-  .find span,
+  .find span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
   kbd {
     display: none;
   }

@@ -287,11 +287,11 @@ function App() {
             <button
               className="find"
               onClick={startSearch}
-              aria-label="Search workspace"
+              aria-keyshortcuts="Control+k Meta+k"
             >
               <Search size={16} />
               <span>Search</span>
-              <kbd>Ctrl K</kbd>
+              <kbd aria-hidden="true">Ctrl K</kbd>
             </button>
             <button
               className="icon"
