@@ -1,12 +1,12 @@
 # OpsPilot
 
-OpsPilot investigates Messaging App alerts using read-only telemetry. The
+OpsPilot investigates application alerts using read-only telemetry. The
 dashboard links each supported diagnosis to its tool results and escalates
 incidents with insufficient evidence.
 
 ```mermaid
 flowchart LR
-    App[Messaging App] --> Prometheus
+    App[Your application] --> Prometheus
     App --> Alloy --> Loki
     Prometheus --> Alertmanager --> API[FastAPI]
     API --> DB[(PostgreSQL)]
@@ -19,7 +19,86 @@ flowchart LR
     DB --> Dashboard
 ```
 
-## Local build and demo
+## Connect your own application
+
+Use **one isolated stack per application**. The standalone stack includes
+OpsPilot, PostgreSQL and Redis. It needs an existing Prometheus and Alertmanager.
+Loki is optional. The application can use any language and does not need an MCP SDK.
+The separate Messaging App checkout is only needed for the bundled demo.
+
+From a fresh checkout, create local configuration files. Keep existing files
+if you have already configured secrets.
+
+```sh
+cp -n target.example.json target.json
+cp -n .env.example .env
+test -s .webhook-secret || openssl rand -hex 32 > .webhook-secret
+chmod 600 .env
+chmod 644 .webhook-secret
+```
+
+1. In `.env`, set a unique random `OPERATOR_TOKEN`, `PROM_URL` and, if available,
+   `LOKI_URL`. Use URLs reachable from the MCP container. For example,
+   `PROM_URL=http://prometheus:9090` works on a shared Docker network.
+   Keep both the checkout and the webhook secret private.
+2. In `target.json`, set the application name, Prometheus job and Loki
+   `service_name`. For a first test with only Prometheus, use this minimal file.
+
+```json
+{
+  "name": "Checkout API",
+  "job": "checkout-api",
+  "service": "checkout-api",
+  "alerts": {"CheckoutTargetDown": "availability"}
+}
+```
+
+3. Start the standalone stack. Recreate the services after changing the target file.
+
+```sh
+docker compose -f compose.standalone.yaml up -d --build
+```
+
+4. Add a rule like this under an existing Prometheus rule group. Change the job
+   and alert name to match your target. Prometheus evaluates the rule.
+   Alertmanager groups notifications and sends them to the receiver.
+
+```yaml
+- alert: CheckoutTargetDown
+  expr: up{job="checkout-api"} == 0
+  for: 30s
+  labels:
+    severity: warning
+```
+
+5. Add a receiver under Alertmanager's `receivers` and route the alert to
+   `opspilot`. For Alertmanager running on the host, use the example below.
+   For a container, attach it to the standalone monitoring network and use
+   `http://opspilot:8000/webhooks/alertmanager`. Make the same webhook
+   secret file available to Alertmanager at the configured path.
+
+```yaml
+- name: opspilot
+  webhook_configs:
+    - url: http://127.0.0.1:8000/webhooks/alertmanager
+      send_resolved: true
+      http_config:
+        authorization:
+          credentials_file: /run/secrets/webhook_secret
+```
+
+Open [Overview](http://127.0.0.1:8000). Check the worker indicator and
+the application in Settings. Test on a disposable scrape target. A zero
+`up` sample confirms a failed scrape. Missing data alone cannot establish a cause.
+Loki queries expect JSON logs with numeric HTTP `status`, `route` and `requestId`.
+The [example target](target.example.json) also maps a custom Redis readiness
+metric to the built-in Redis check. Queries come from operator configuration.
+Use signals with matching semantics. Unrecognized alerts escalate for review.
+Optional `repository` and `workflow` fields enable GitHub Actions lookups.
+The dashboard and read APIs assume a trusted local network. Keep the loopback
+binding unless you provide access controls.
+
+## Bundled Messaging App demo
 
 Use Docker Engine with Compose v2.24.4 or newer and keep the `opspilot` and `messaging-app`
 checkouts beside each other. Run from the OpsPilot checkout.
@@ -73,9 +152,21 @@ endpoint. A fallback model uses the same provider and its own price settings.
 | `anthropic` | Native Claude Messages API with an Anthropic API key. |
 | `gemini` | Native Gemini generateContent API with a Gemini API key. |
 
-After updating `.env`, run `docker compose up -d opspilot-worker` to apply
-the worker settings. The next alert uses the configured provider. Re-run the
-Redis rehearsal to exercise the live path. The trace
+Use **Settings** to switch between replay and worker-configured models.
+Enter the operator token and save a selection. PostgreSQL retains the choice
+for future investigations. Existing investigations keep their original profile.
+Additional models can use different providers. For example, in `.env` add
+a local Chat Completions endpoint reachable from the worker.
+
+```dotenv
+LLM_PROFILES='[{"id":"local","provider":"compatible","model":"your-model-id","base_url":"http://inference:8080/v1","input_price":0,"output_price":0}]'
+```
+
+Use `api_key` for authenticated profiles, and set real prices per million tokens.
+Only the worker receives credentials. The daily spending limit covers all profiles.
+After editing the environment, recreate the worker with
+`docker compose -f compose.standalone.yaml up -d opspilot-worker` or
+`docker compose up -d opspilot-worker` for the bundled demo. The trace
 records the API mode and model. The worker reserves estimated cost before a
 request and reconciles the run total when usage is present. [Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create) · [Claude Messages](https://platform.claude.com/docs/en/api/messages/create) · [Gemini generateContent](https://ai.google.dev/api/generate-content)
 

@@ -1,11 +1,12 @@
 """Translate OpsPilot's text request to the selected model API."""
 
-import os
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import quote
 
 import httpx
+
+from app.config import model_setting
 
 PROVIDERS = ("compatible", "anthropic", "gemini")
 DEFAULT_BASE_URLS = {
@@ -46,7 +47,7 @@ async def complete(
     output_tokens: int,
 ) -> Completion:
     base_url = (
-        (os.getenv("LLM_BASE_URL") or DEFAULT_BASE_URLS.get(provider, "")).strip().rstrip("/")
+        (model_setting("LLM_BASE_URL") or DEFAULT_BASE_URLS.get(provider, "")).strip().rstrip("/")
     )
     url = httpx.URL(base_url)
     if url.scheme not in {"http", "https"} or not url.host or url.query or url.fragment:
@@ -98,7 +99,7 @@ async def complete(
             output + thoughts if output is not None else None,
         )
 
-    limit_field = os.getenv("LLM_COMPATIBLE_TOKEN_LIMIT_FIELD") or "max_tokens"
+    limit_field = model_setting("LLM_COMPATIBLE_TOKEN_LIMIT_FIELD") or "max_tokens"
     if limit_field not in {"max_tokens", "max_completion_tokens"}:
         raise ValueError("Invalid compatible API output limit field")
     response = await client.post(

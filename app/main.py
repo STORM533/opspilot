@@ -90,6 +90,77 @@ async def readiness() -> dict[str, str]:
     return {"status": "ready"}
 
 
+class ModelChoice(BaseModel):
+    profile: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,48}$")
+
+
+@app.get("/settings")
+async def settings() -> dict[str, Any]:
+    async with database().connect() as connection:
+        row = (
+            await connection.execute(
+                text("""
+            SELECT selected, catalog FROM model_settings
+        """)
+            )
+        ).one()
+    if not row.catalog:
+        raise HTTPException(503, "Waiting for worker settings")
+    selected = row.selected or row.catalog["default"]
+    if selected not in row.catalog["profiles"]:
+        selected = "replay"
+    return {**row.catalog, "selected": selected}
+
+
+@app.put("/settings", dependencies=[Depends(operator)])
+async def update_settings(choice: ModelChoice) -> dict[str, str]:
+    async with database().begin() as connection:
+        saved = await connection.scalar(
+            text("""
+            UPDATE model_settings SET selected=:choice
+            WHERE jsonb_exists(catalog->'profiles',:choice) RETURNING selected
+        """),
+            {"choice": choice.profile},
+        )
+        if not saved:
+            raise HTTPException(409, "Profile unavailable")
+    return {"selected": str(saved)}
+
+
+@app.get("/overview")
+async def overview(days: int = 1) -> dict[str, Any]:
+    if days not in (1, 7, 30):
+        raise HTTPException(422, "Invalid overview period")
+    async with database().connect() as connection:
+        result = await connection.execute(
+            text("""
+            SELECT greatest(0, least(23, floor(extract(epoch FROM (now()-received_at))
+                      / :width)::integer)) AS bucket,
+                count(*) AS total, count(resolved_at) AS resolved,
+                count(*) FILTER (WHERE dead_letters.id IS NOT NULL OR
+                    (runs.status='escalated' AND resolved_at IS NULL)) AS attention,
+                sum(coalesce(tokens,0)) AS tokens, sum(coalesce(cost_usd,0)) AS cost,
+                sum(extract(epoch FROM (finished_at-received_at)))
+                    FILTER (WHERE dead_letters.id IS NULL) AS duration,
+                count(finished_at) FILTER (WHERE dead_letters.id IS NULL) AS reports
+            FROM incidents LEFT JOIN runs ON incidents.id=runs.id
+            LEFT JOIN dead_letters ON dead_letters.run_id=runs.id AND retried_at IS NULL
+            WHERE received_at >= now() - :days * interval '24 hours'
+            GROUP BY bucket
+        """),
+            {"width": days * 3600, "days": days},
+        )
+        rows = list(result.mappings())
+    buckets = [0] * 24
+    for row in rows:
+        buckets[23 - row["bucket"]] = row["total"]
+    totals = {
+        key: sum(r[key] or 0 for r in rows)
+        for key in ("total", "resolved", "attention", "tokens", "cost", "duration", "reports")
+    }
+    return {**totals, "buckets": buckets}
+
+
 @app.get("/operations")
 async def operations() -> dict[str, Any]:
     async with database().connect() as connection:

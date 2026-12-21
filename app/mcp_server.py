@@ -26,7 +26,7 @@ async def read_telemetry(
     at: AwareDatetime,
     minutes: Annotated[int, Field(ge=1, le=360)],
 ) -> dict[str, Any]:
-    """Read a bounded slice of Messaging App metrics, logs, deploys, status, or runbooks."""
+    """Read a bounded slice of application metrics, logs, deploys, status, or runbooks."""
     if at > datetime.now(UTC) + timedelta(minutes=1):
         return {"error": "Requested sample time is in the future"}
     return await read(source, metric, at, minutes)

@@ -111,6 +111,8 @@ jobs:
       - run: openssl rand -hex 32 > .webhook-secret
       - run: chmod 644 .webhook-secret
       - run: docker compose config --quiet
+      - name: Validate independent application stack
+        run: OPERATOR_TOKEN=fixture PROM_URL=http://prometheus:9090 docker compose -f compose.standalone.yaml config --quiet
       - run: docker compose up -d --build
       - name: Check heartbeat thresholds and recovery with Prometheus
         run: |
