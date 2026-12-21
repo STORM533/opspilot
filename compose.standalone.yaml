@@ -1,0 +1,122 @@
+name: opspilot-standalone
+x-database-url: &database-url
+  postgresql+psycopg://opspilot:opspilot-demo@opspilot-db:5432/opspilot
+x-opspilot-image: &opspilot-image
+  image: opspilot:local
+  build:
+    context: .
+
+services:
+  opspilot-db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: opspilot
+      POSTGRES_PASSWORD: opspilot-demo
+      POSTGRES_DB: opspilot
+    volumes:
+      - incident-data:/var/lib/postgresql/data
+    networks: [investigations]
+    healthcheck:
+      test: [CMD-SHELL, "pg_isready -U opspilot -d opspilot"]
+      interval: 2s
+      timeout: 2s
+      retries: 20
+
+  opspilot-redis:
+    image: redis:8-alpine
+    networks: [investigations]
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 2s
+      timeout: 2s
+      retries: 20
+
+  opspilot-migrate:
+    <<: *opspilot-image
+    command: [.venv/bin/alembic, upgrade, head]
+    environment:
+      DATABASE_URL: *database-url
+    networks: [investigations]
+    depends_on:
+      opspilot-db:
+        condition: service_healthy
+
+  opspilot:
+    <<: *opspilot-image
+    secrets: [webhook_secret]
+    volumes:
+      - ./target.json:/srv/opspilot/target.json:ro
+    environment:
+      OPSPILOT_TARGET: /srv/opspilot/target.json
+      DATABASE_URL: *database-url
+      ALERTMANAGER_WEBHOOK_SECRET_FILE: /run/secrets/webhook_secret
+      OPERATOR_TOKEN: ${OPERATOR_TOKEN:?Set OPERATOR_TOKEN in .env}
+    networks: [monitoring, investigations]
+    ports:
+      - "${OPSPILOT_BIND:-127.0.0.1}:${OPSPILOT_PORT:-8000}:8000"
+    depends_on:
+      opspilot-migrate:
+        condition: service_completed_successfully
+
+  opspilot-mcp:
+    <<: *opspilot-image
+    command: [.venv/bin/uvicorn, app.mcp_server:app, --host, 0.0.0.0]
+    volumes:
+      - ./target.json:/srv/opspilot/target.json:ro
+    environment:
+      OPSPILOT_TARGET: /srv/opspilot/target.json
+      DATABASE_URL: *database-url
+      PROM_URL: ${PROM_URL:?Set PROM_URL in .env}
+      LOKI_URL: ${LOKI_URL:-http://127.0.0.1:3100}
+      GITHUB_TOKEN: ${OPSPILOT_GITHUB_TOKEN:-}
+    networks: [monitoring, investigations]
+    depends_on:
+      opspilot-migrate:
+        condition: service_completed_successfully
+
+  opspilot-worker:
+    <<: *opspilot-image
+    command: [.venv/bin/arq, app.worker.WorkerSettings]
+    volumes:
+      - ./target.json:/srv/opspilot/target.json:ro
+    environment:
+      OPSPILOT_TARGET: /srv/opspilot/target.json
+      DATABASE_URL: *database-url
+      LLM_PROVIDER: ${LLM_PROVIDER:-replay}
+      LLM_PROFILES: ${LLM_PROFILES:-[]}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_BASE_URL: ${LLM_BASE_URL:-}
+      LLM_COMPATIBLE_TOKEN_LIMIT_FIELD: ${LLM_COMPATIBLE_TOKEN_LIMIT_FIELD:-max_tokens}
+      LLM_MODEL_PRIMARY: ${LLM_MODEL_PRIMARY:-}
+      LLM_MODEL_FALLBACK: ${LLM_MODEL_FALLBACK:-}
+      LLM_INPUT_USD_PER_MTOK: ${LLM_INPUT_USD_PER_MTOK:-}
+      LLM_OUTPUT_USD_PER_MTOK: ${LLM_OUTPUT_USD_PER_MTOK:-}
+      LLM_FALLBACK_INPUT_USD_PER_MTOK: ${LLM_FALLBACK_INPUT_USD_PER_MTOK:-}
+      LLM_FALLBACK_OUTPUT_USD_PER_MTOK: ${LLM_FALLBACK_OUTPUT_USD_PER_MTOK:-}
+      LLM_DAILY_BUDGET_USD: ${LLM_DAILY_BUDGET_USD:-1.00}
+      OPSPILOT_DASHBOARD_URL: ${OPSPILOT_DASHBOARD_URL:-http://127.0.0.1:8000}
+      SLACK_WEBHOOK_URL: ${SLACK_WEBHOOK_URL:-}
+      LANGFUSE_HOST: ${LANGFUSE_HOST:-}
+      LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-}
+      LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}
+    networks: [investigations, model-egress]
+    depends_on:
+      opspilot-migrate:
+        condition: service_completed_successfully
+      opspilot-redis:
+        condition: service_healthy
+      opspilot-mcp:
+        condition: service_started
+
+secrets:
+  webhook_secret:
+    file: ./.webhook-secret
+
+networks:
+  investigations:
+    internal: true
+  model-egress:
+  monitoring:
+
+volumes:
+  incident-data:

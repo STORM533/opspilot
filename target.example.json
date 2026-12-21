@@ -1,0 +1,12 @@
+{
+  "name": "Checkout API",
+  "job": "checkout-api",
+  "service": "checkout-api",
+  "alerts": {
+    "CheckoutTargetDown": "availability",
+    "CheckoutCacheDown": "redis"
+  },
+  "queries": {
+    "redis": "min(checkout_cache_ready{job=\"checkout-api\"})"
+  }
+}

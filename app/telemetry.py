@@ -1,10 +1,13 @@
 import json
 import math
 import os
+import re
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any, Literal, cast
 
 import httpx
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -13,6 +16,7 @@ from app.safety import clean_text
 
 Tool = Literal["metrics", "logs", "deploys", "status", "runbooks"]
 Metric = Literal[
+    "availability",
     "redis",
     "mongo",
     "replicas",
@@ -32,7 +36,8 @@ Metric = Literal[
     "upstream_429s",
 ]
 
-METRICS: dict[str, str] = {
+METRICS: dict[Metric, str] = {
+    "availability": 'min(up{job="messaging-api"})',
     "pool_timeouts": 'max(opspilot_lab_pool_timeouts{job="opspilot-lab"})',
     "retained_allocations": 'max(opspilot_lab_retained_allocations{job="opspilot-lab"})',
     "unindexed_scans": 'max(opspilot_lab_unindexed_scans{job="opspilot-lab"})',
@@ -52,6 +57,7 @@ METRICS: dict[str, str] = {
     "memory": 'sum(opspilot_container_memory_bytes{job="opspilot-containers"})',
 }
 ALERT_METRICS: dict[str, Metric] = {
+    "TargetDown": "availability",
     "LabPoolTimeouts": "pool_timeouts",
     "LabRetainedAllocations": "retained_allocations",
     "LabUnindexedScans": "unindexed_scans",
@@ -68,6 +74,49 @@ ALERT_METRICS: dict[str, Metric] = {
     "MessagingDeliverySlow": "delivery",
     "MessagingSocketDrop": "connections",
 }
+
+
+class Target(BaseModel):
+    """Operator-owned configuration. No URLs or expressions come from webhooks."""
+
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(min_length=1, max_length=80)
+    job: str = Field(pattern=r"^[A-Za-z0-9_.:/-]{1,128}$")
+    service: str = Field(pattern=r"^[A-Za-z0-9_.:/-]{1,128}$")
+    alerts: dict[str, Metric] = Field(default_factory=dict)
+    queries: dict[Metric, str] = Field(default_factory=dict)
+    repository: str = Field(default="", pattern=r"^[\w.-]+/[\w.-]+$")
+    workflow: str = Field(default="", pattern=r"^[\w.-]+$")
+
+
+def load_target() -> Target:
+    path = os.getenv("OPSPILOT_TARGET")
+    if not path:
+        return Target(
+            name="Messaging App",
+            job="messaging-api",
+            service="messaging-api",
+            repository="STORM533/messaging-app",
+            workflow="release-aws.yml",
+        )
+    target = Target.model_validate_json(Path(path).read_text())
+    for alert, metric_name in target.alerts.items():
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.:-]{0,127}", alert):
+            raise ValueError("Invalid alert name")
+        if alert in ALERT_METRICS and ALERT_METRICS[alert] != metric_name:
+            raise ValueError("Cannot redefine a built-in alert")
+    return target
+
+
+TARGET = load_target()
+ALERT_METRICS.update(TARGET.alerts)
+if os.getenv("OPSPILOT_TARGET"):
+    # Standalone installs only query the selected job and explicitly configured signals.
+    METRICS.clear()
+    METRICS.update({"availability": f'min(up{{job="{TARGET.job}"}})', **TARGET.queries})
+    for signal in TARGET.alerts.values():
+        if signal not in METRICS:
+            raise ValueError(f"Missing Prometheus query for {signal}")
 
 
 def bounded(value: dict[str, Any]) -> dict[str, Any]:
@@ -101,7 +150,7 @@ async def logs(at: datetime, minutes: int) -> dict[str, Any]:
         response = await client.get(
             f"{os.getenv('LOKI_URL', 'http://loki:3100')}/loki/api/v1/query_range",
             params={
-                "query": '{service_name="messaging-api"} | json | status >= 500',
+                "query": f'{{service_name="{TARGET.service}"}} | json | status >= 500',
                 "start": int((at - timedelta(minutes=minutes)).timestamp() * 1_000_000_000),
                 "end": int(at.timestamp() * 1_000_000_000),
                 "limit": 20,
@@ -132,6 +181,8 @@ async def logs(at: datetime, minutes: int) -> dict[str, Any]:
 
 
 async def deploys(at: datetime, minutes: int) -> dict[str, Any]:
+    if not TARGET.repository or not TARGET.workflow:
+        return {"error": "Deployment history is not configured"}
     token = os.getenv("GITHUB_TOKEN")
     headers = {"Accept": "application/vnd.github+json"}
     if token:
@@ -140,8 +191,8 @@ async def deploys(at: datetime, minutes: int) -> dict[str, Any]:
     start = (at - timedelta(minutes=minutes)).astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     async with httpx.AsyncClient(timeout=5) as client:
         response = await client.get(
-            "https://api.github.com/repos/STORM533/messaging-app"
-            "/actions/workflows/release-aws.yml/runs",
+            f"https://api.github.com/repos/{TARGET.repository}"
+            f"/actions/workflows/{TARGET.workflow}/runs",
             headers=headers,
             params={"per_page": 5, "created": f"{start}..{end}"},
         )
@@ -169,6 +220,8 @@ CONTAINER_FIELDS = {
 
 
 async def status(at: datetime) -> dict[str, Any]:
+    if os.getenv("OPSPILOT_TARGET"):
+        return {"error": "Demo container collector disabled"}
     names = "|".join(("up", *CONTAINER_FIELDS))
     async with httpx.AsyncClient(timeout=5) as client:
         rows = await prometheus(client, f'{{job="opspilot-containers",__name__=~"{names}"}}', at)

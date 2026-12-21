@@ -9,9 +9,10 @@ from arq.connections import RedisSettings
 from arq.cron import cron
 
 from app.agent import PROMPT_VERSION, run_investigation, unknown
-from app.config import database
+from app.config import database, model_overrides, model_setting
 from app.integrations import publish
 from app.mcp_client import read_mcp
+from app.profiles import active_settings, register
 from app.store import claim, dispatch, fail_attempt, finish
 
 
@@ -20,9 +21,17 @@ async def deliver(ctx: dict[str, Any]) -> None:
 
 
 async def investigate(ctx: dict[str, Any], identifier: str) -> None:
+    token = model_overrides.set(await active_settings(database()))
+    try:
+        await investigate_selected(identifier)
+    finally:
+        model_overrides.reset(token)
+
+
+async def investigate_selected(identifier: str) -> None:
     run_id, lease = UUID(identifier), uuid4()
     db = database()
-    mode = os.getenv("LLM_PROVIDER", "replay")
+    mode = model_setting("LLM_PROVIDER", "replay")
     incident = await claim(db, run_id, lease, mode=mode)
     if incident is None:
         return
@@ -66,7 +75,12 @@ async def investigate(ctx: dict[str, Any], identifier: str) -> None:
         )
 
 
+async def startup(ctx: dict[str, Any]) -> None:
+    await register(database())
+
+
 class WorkerSettings:
+    on_startup = startup
     redis_settings = RedisSettings.from_dsn(os.getenv("REDIS_URL", "redis://opspilot-redis:6379"))
     functions = [investigate]
     cron_jobs = [cron(deliver, second=set(range(0, 60, 5)), run_at_startup=True)]
