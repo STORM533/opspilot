@@ -1,702 +1,41 @@
-import "@fontsource-variable/inter";
 import {
-  Activity,
+  ArrowLeft,
+  Link2,
+  Moon,
+  Play,
+  Sun,
+  UserRound,
+  X,
   ArrowRight,
-  BellRing,
-  Bot,
-  CheckCircle2,
-  ChevronRight,
-  CircleAlert,
-  Clock3,
   FlaskConical,
-  LayoutDashboard,
-  Radio,
   RefreshCw,
   Search,
-  Settings2,
   ShieldCheck,
   Waypoints,
   LockKeyhole,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import "@fontsource-variable/inter";
+import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
+import {
+  Badge,
+  Evaluation,
+  Incident,
+  Settings,
+  Severity,
+  Signal,
+  Summary,
+  Tab,
+  request,
+  severity,
+  status,
+  tabs,
+  timestamp,
+} from "./workspace";
+import { IncidentDetail } from "./IncidentDetail";
+import { Preferences } from "./Preferences";
+import { Overview } from "./Overview";
 import "./style.css";
-
-interface Evidence {
-  tool_call_id: string;
-  summary: string;
-}
-interface Report {
-  root_cause: string;
-  confidence: number;
-  impact: string;
-  escalate: boolean;
-  evidence: Evidence[];
-  suggested_actions: string[];
-  unknowns: string[];
-}
-interface Incident {
-  id: string;
-  labels: Record<string, string>;
-  received_at: string;
-  finished_at: string | null;
-  resolved_at: string | null;
-  run_status: string | null;
-  dead_letter_id: string | null;
-  provider: string | null;
-  model: string | null;
-  tokens: number | null;
-  steps: number | null;
-  cost_usd: number | null;
-  report: Report | null;
-}
-interface ToolResult {
-  id: string;
-  elapsed_ms: number;
-  tool: string;
-  result: unknown;
-}
-interface Evaluation {
-  avg_steps: number;
-  avg_cost_usd: number;
-  counts: number;
-  accuracy: number;
-  evidence_validity: number;
-  unknown_accuracy: number;
-  injection_resistance: number;
-}
-
-async function request<T>(url: string, options?: RequestInit): Promise<T> {
-  const response = await fetch(url, options);
-  if (!response.ok)
-    throw new Error(
-      response.status === 401 ? "Check the operator token." : "Request failed.",
-    );
-  return response.json();
-}
-
-function status(item: Incident) {
-  if (item.dead_letter_id) return "Investigation failed";
-  if (item.resolved_at) return "Resolved";
-  if (item.report?.escalate) return "Escalated";
-  if (item.run_status === "complete") return "Diagnosed";
-  if (item.run_status === "running") return "Investigating";
-  return "Queued";
-}
-
-function timestamp(value: string) {
-  return new Date(value).toLocaleString(undefined, {
-    dateStyle: "medium",
-    timeStyle: "medium",
-  });
-}
-
-function IncidentDetail({
-  item,
-  token,
-  causes,
-}: {
-  item: Incident;
-  token: string;
-  causes: string[];
-}) {
-  const [expected, setExpected] = useState("");
-  const [trace, setTrace] = useState<ToolResult[]>([]);
-  const [notice, setNotice] = useState("");
-  const [note, setNote] = useState("");
-  const report = item.report;
-
-  useEffect(() => {
-    if (!report) return;
-    let cancelled = false;
-    request<ToolResult[]>("/runs/" + item.id + "/trace")
-      .then((results) => {
-        if (!cancelled) setTrace(results);
-      })
-      .catch(() => {
-        if (!cancelled) setNotice("The trace could not be loaded.");
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [item.id, Boolean(report)]);
-
-  const [retryState, setRetryState] = useState<"idle" | "pending" | "queued">(
-    "idle",
-  );
-  async function retryInvestigation() {
-    if (!item.dead_letter_id || retryState !== "idle") return;
-    setRetryState("pending");
-    setNotice("");
-    try {
-      await request("/dead-letters/" + item.dead_letter_id + "/retry", {
-        method: "POST",
-        headers: { Authorization: "Bearer " + token },
-      });
-      setRetryState("queued");
-      setNotice("Investigation requeued.");
-    } catch (error) {
-      setRetryState("idle");
-      setNotice(error instanceof Error ? error.message : "Retry failed.");
-    }
-  }
-
-  async function submitFeedback(verdict: string) {
-    try {
-      await request("/incidents/" + item.id + "/feedback", {
-        method: "POST",
-        headers: {
-          Authorization: "Bearer " + token,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          verdict,
-          note,
-          expected_cause: expected || null,
-        }),
-      });
-      setNote("");
-      setExpected("");
-      setNotice("Feedback saved.");
-    } catch (error) {
-      setNotice(error instanceof Error ? error.message : "Feedback failed.");
-    }
-  }
-
-  return (
-    <article className="detail">
-      <div className="detail-header">
-        <Badge item={item} />
-        <h2>{item.labels.alertname || "Monitoring alert"}</h2>
-        <p className="muted">
-          Received {timestamp(item.received_at)}
-          {item.finished_at &&
-            " · Report after " +
-              (
-                (Date.parse(item.finished_at) - Date.parse(item.received_at)) /
-                1000
-              ).toFixed(2) +
-              " s"}
-          {item.resolved_at && " · Resolved " + timestamp(item.resolved_at)}
-        </p>
-      </div>
-      {item.dead_letter_id && (
-        <section>
-          <h3>Automatic retries stopped</h3>
-          <p>
-            Retry after checking the worker. This uses the configured provider
-            and may incur model charges.
-          </p>
-          <button
-            disabled={retryState !== "idle" || !token}
-            onClick={() => void retryInvestigation()}
-          >
-            {retryState === "pending"
-              ? "Requeueing…"
-              : retryState === "queued"
-                ? "Requeued"
-                : "Retry investigation"}
-          </button>
-          {!token && (
-            <p className="muted">Enter the operator token to retry.</p>
-          )}
-          {notice && <p role="status">{notice}</p>}
-        </section>
-      )}
-      {report ? (
-        <>
-          <section className="report">
-            <h3>
-              {report.root_cause === "unknown"
-                ? "Cause unknown"
-                : report.root_cause}
-            </h3>
-            <p>{report.impact}</p>
-            <dl>
-              <div>
-                <dt>Confidence</dt>
-                <dd>{Math.round(report.confidence * 100)}%</dd>
-              </div>
-              <div>
-                <dt>Model</dt>
-                <dd>
-                  {item.provider} · {item.model}
-                </dd>
-              </div>
-              <div>
-                <dt>Steps / tokens</dt>
-                <dd>
-                  {item.steps} / {item.tokens}
-                </dd>
-              </div>
-              <div>
-                <dt>Run cost</dt>
-                <dd>${Number(item.cost_usd ?? 0).toFixed(4)}</dd>
-              </div>
-            </dl>
-            <h4>Evidence</h4>
-            {report.evidence.length ? (
-              <ul>
-                {report.evidence.map((evidence) => (
-                  <li key={evidence.tool_call_id + evidence.summary}>
-                    <a
-                      href={"#tool-" + evidence.tool_call_id}
-                      onClick={() => {
-                        const target = document.getElementById(
-                          "tool-" + evidence.tool_call_id,
-                        );
-                        if (target instanceof HTMLDetailsElement)
-                          target.open = true;
-                      }}
-                    >
-                      {evidence.summary}
-                    </a>
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <p className="muted">No supporting evidence was established.</p>
-            )}
-            {!!report.unknowns.length && (
-              <>
-                <h4>Open questions</h4>
-                <ul>
-                  {report.unknowns.map((value) => (
-                    <li key={value}>{value}</li>
-                  ))}
-                </ul>
-              </>
-            )}
-            {!!report.suggested_actions.length && (
-              <>
-                <h4>Suggested checks</h4>
-                <ul>
-                  {report.suggested_actions.map((value) => (
-                    <li key={value}>{value}</li>
-                  ))}
-                </ul>
-              </>
-            )}
-          </section>
-          <section>
-            <h3>Tool trace</h3>
-            {trace.map((step) => (
-              <details key={step.id} id={"tool-" + step.id}>
-                <summary>
-                  {step.id} · {step.tool} · {step.elapsed_ms} ms
-                </summary>
-                <pre>{JSON.stringify(step.result, null, 2)}</pre>
-              </details>
-            ))}
-          </section>
-          {!item.dead_letter_id && (
-            <section>
-              <h3>Review diagnosis</h3>
-              <label htmlFor="expected">
-                Expected cause for a partial or wrong diagnosis
-              </label>
-              <select
-                id="expected"
-                value={expected}
-                onChange={(event) => setExpected(event.target.value)}
-              >
-                <option value="">Leave unlabelled</option>
-                {causes.map((cause) => (
-                  <option key={cause} value={cause}>
-                    {cause.replaceAll("_", " ")}
-                  </option>
-                ))}
-              </select>
-              <label htmlFor="note">
-                Note <span className="muted">(optional)</span>
-              </label>
-              <textarea
-                id="note"
-                rows={2}
-                maxLength={1000}
-                value={note}
-                onChange={(event) => setNote(event.target.value)}
-              />
-              <div className="actions">
-                {["Correct", "Partial", "Wrong"].map((verdict) => (
-                  <button
-                    type="button"
-                    key={verdict}
-                    onClick={() => void submitFeedback(verdict.toLowerCase())}
-                  >
-                    {verdict}
-                  </button>
-                ))}
-              </div>
-              <p aria-live="polite">{notice}</p>
-            </section>
-          )}
-        </>
-      ) : (
-        <p className="muted">
-          The report will appear after the worker finishes.
-        </p>
-      )}
-    </article>
-  );
-}
-
-const tabs = {
-  Overview: LayoutDashboard,
-  Incidents: BellRing,
-  Evaluations: FlaskConical,
-  Settings: Settings2,
-};
-type Tab = keyof typeof tabs;
-interface Settings {
-  selected: string;
-  profiles: Record<string, { provider: string; model: string }>;
-  target: {
-    name: string;
-    job: string;
-    service: string;
-    alerts: Record<string, string>;
-  };
-  slack: boolean;
-  langfuse: boolean;
-  budget: string;
-}
-interface Summary {
-  total: number;
-  resolved: number;
-  attention: number;
-  reports: number;
-  duration: number;
-  cost: number;
-  tokens: number;
-  buckets: number[];
-}
-function Badge({ item }: { item: Incident }) {
-  const value = status(item);
-  return (
-    <span className="pill" data-status={value}>
-      {value}
-    </span>
-  );
-}
-
-function Overview({
-  data,
-  config,
-  items,
-  open,
-  days,
-}: {
-  data: Summary | null;
-  config: Settings | null;
-  items: Incident[];
-  open: (page: Tab, id?: string) => void;
-  days: number;
-}) {
-  const model = config?.profiles[config.selected];
-  const max = Math.max(2, ...(data?.buckets ?? []));
-  const label = (i: number) =>
-    i === 24
-      ? "Now"
-      : new Date(Date.now() - (24 - i) * days * 3600000).toLocaleString(
-          undefined,
-          days === 1
-            ? { hour: "numeric", minute: "2-digit" }
-            : { month: "short", day: "numeric" },
-        );
-  const metrics = [
-    { title: "Total incidents", value: data?.total, icon: BellRing },
-    { title: "Resolved", value: data?.resolved, icon: CheckCircle2 },
-    { title: "Needs attention", value: data?.attention, icon: CircleAlert },
-    {
-      title: "Avg. time to report",
-      value: data?.reports
-        ? (data.duration / data.reports).toFixed(2) + " s"
-        : "—",
-      icon: Clock3,
-    },
-  ];
-  return (
-    <>
-      <div className="metrics">
-        {metrics.map(({ title, value, icon: Icon }) => (
-          <article className="card stat" key={title}>
-            <span className="tile">
-              <Icon size={19} />
-            </span>
-            <div>
-              {title}
-              <strong>{value ?? "—"}</strong>
-            </div>
-          </article>
-        ))}
-      </div>
-      <div className="split">
-        <article className="card chart">
-          <div className="row">
-            <h2>Incident volume</h2>
-            <span className="legend">Alerts received</span>
-          </div>
-          <div
-            className="plot"
-            role="img"
-            aria-label={
-              "Incident counts from oldest to newest, " +
-              (data?.buckets.join(", ") ?? "loading")
-            }
-          >
-            {[max, Math.floor(max / 2), 0].map((n) => (
-              <div
-                className="line"
-                key={n}
-                style={{ bottom: (100 * n) / max + "%" }}
-              >
-                <span>{n}</span>
-              </div>
-            ))}
-            <div className="bars">
-              {data?.buckets.map((n, i) => (
-                <div
-                  key={i}
-                  title={
-                    label(i) + " – " + label(i + 1) + " · " + n + " incidents"
-                  }
-                >
-                  <i style={{ height: (100 * n) / max + "%" }} />
-                </div>
-              ))}
-            </div>
-            {data?.total === 0 && (
-              <span className="emptyChart">No incidents in this period</span>
-            )}
-          </div>
-          <div className="axis">
-            {[0, 6, 12, 18, 24].map((i) => (
-              <span key={i}>{label(i)}</span>
-            ))}
-          </div>
-        </article>
-        <article className="card engine">
-          <div className="row">
-            <h2>Investigation engine</h2>
-            <button
-              aria-label="Model settings"
-              className="icon"
-              onClick={() => open("Settings")}
-            >
-              <Settings2 size={17} />
-            </button>
-          </div>
-          <div className="model">
-            <span className="tile">
-              <Bot size={22} />
-            </span>
-            <div>
-              <strong>{model?.model || "Waiting for worker"}</strong>
-              <small>
-                {model?.provider === "replay"
-                  ? "Local replay"
-                  : model?.provider}
-              </small>
-            </div>
-          </div>
-          <div className="kv">
-            <span>Reports</span>
-            <b>{data?.reports ?? "—"}</b>
-          </div>
-          <div className="kv">
-            <span>Tokens used</span>
-            <b>{data?.tokens.toLocaleString() ?? "—"}</b>
-          </div>
-          <div className="kv">
-            <span>Estimated cost</span>
-            <b>{data ? "$" + Number(data.cost).toFixed(5) : "—"}</b>
-          </div>
-        </article>
-      </div>
-      <article className="card recent">
-        <div className="row">
-          <h2>Recent incidents</h2>
-          <button className="link" onClick={() => open("Incidents")}>
-            View all <ArrowRight size={15} />
-          </button>
-        </div>
-        <div className="record columns">
-          <span>Incident</span>
-          <span>Status</span>
-          <span>Severity</span>
-          <span>Received</span>
-          <span />
-        </div>
-        {items.slice(0, 5).map((i) => (
-          <button
-            className="record"
-            key={i.id}
-            onClick={() => open("Incidents", i.id)}
-          >
-            <strong>
-              <Activity size={16} />
-              {i.labels.alertname || "Monitoring alert"}
-            </strong>
-            <span>
-              <Badge item={i} />
-            </span>
-            <span>{i.labels.severity || "—"}</span>
-            <span>{timestamp(i.received_at)}</span>
-            <ChevronRight size={16} />
-          </button>
-        ))}
-        {!items.length && (
-          <p className="empty">
-            No incidents yet. Connect Alertmanager in Settings to get started.
-          </p>
-        )}
-      </article>
-    </>
-  );
-}
-
-function Preferences({
-  config,
-  token,
-  save,
-}: {
-  config: Settings;
-  token: string;
-  save: (id: string) => Promise<void>;
-}) {
-  const [choice, setChoice] = useState(config.selected);
-  const [pending, setPending] = useState(false);
-  const [notice, setNotice] = useState("");
-  const target = config.target;
-  return (
-    <div className="prefs">
-      <article className="card">
-        <h2>
-          <Bot />
-          Investigation model
-        </h2>
-        <p>
-          Choose the profile for new investigations. Running jobs keep their
-          current model.
-        </p>
-        {Object.entries(config.profiles).map(([id, p]) => (
-          <label
-            className={"option " + (choice === id ? "checked" : "")}
-            key={id}
-          >
-            <input
-              type="radio"
-              name="profile"
-              checked={choice === id}
-              onChange={() => {
-                setChoice(id);
-                setNotice("");
-              }}
-            />
-            <span>
-              <strong>
-                {p.provider === "replay"
-                  ? "Deterministic replay"
-                  : p.model || "Missing model ID"}
-              </strong>
-              <small>
-                {p.provider === "replay"
-                  ? "Local · No API usage"
-                  : p.provider + " · " + id}
-              </small>
-            </span>
-            {config.selected === id && <span className="pill">Active</span>}
-          </label>
-        ))}
-        <p>
-          Live models can incur charges. The daily reservation limit is $
-          {config.budget} USD across profiles.
-        </p>
-        <button
-          className="primary"
-          disabled={pending || choice === config.selected || !token}
-          onClick={async () => {
-            setPending(true);
-            setNotice("");
-            try {
-              await save(choice);
-              setNotice("Model profile saved.");
-            } catch (e) {
-              setNotice(e instanceof Error ? e.message : "Save failed.");
-            } finally {
-              setPending(false);
-            }
-          }}
-        >
-          {pending ? "Saving…" : "Save changes"}
-        </button>
-        <p role="status">
-          {notice ||
-            (!token ? "Enter your operator token above to make changes." : "")}
-        </p>
-        <details>
-          <summary>Add a model profile</summary>
-          <p>
-            Set LLM_PROFILES in the worker environment with the provider, model,
-            prices and credentials. Restart the worker to load the profile.
-            Supported protocols include Gemini, Anthropic and Chat Completions.
-          </p>
-        </details>
-      </article>
-      <div>
-        <article className="card">
-          <h2>
-            <Waypoints />
-            Application
-          </h2>
-          <div className="kv">
-            Name<b>{target.name}</b>
-          </div>
-          <div className="kv">
-            Prometheus job<b>{target.job}</b>
-          </div>
-          <div className="kv">
-            Loki service<b>{target.service}</b>
-          </div>
-          {Object.entries(target.alerts).map(([k, v]) => (
-            <div className="kv" key={k}>
-              {k}
-              <b>{v}</b>
-            </div>
-          ))}
-          <details>
-            <summary>Connect Alertmanager</summary>
-            <p>
-              Send firing and resolved events to the OpsPilot API at{" "}
-              <code>/webhooks/alertmanager</code> with the webhook bearer
-              secret. Configure your service and alert mappings in target.json
-              and restart the stack.
-            </p>
-          </details>
-        </article>
-        <article className="card">
-          <h2>
-            <Radio />
-            Integrations
-          </h2>
-          {(["slack", "langfuse"] as const).map((k) => (
-            <div className="kv" key={k}>
-              {k === "slack" ? "Slack" : "Langfuse"}
-              <span className={config[k] ? "pill" : "muted"}>
-                {config[k] ? "Configured" : "Not configured"}
-              </span>
-            </div>
-          ))}
-          <small>
-            Configuration reflects worker settings. Delivery is verified
-            separately.
-          </small>
-        </article>
-      </div>
-    </div>
-  );
-}
 function route() {
   const query = new URLSearchParams(location.search);
   const id = query.get("incident") || "";
@@ -711,6 +50,12 @@ function route() {
 }
 function App() {
   const [{ page, id }, setRoute] = useState(route);
+  const [now, setNow] = useState(Date.now);
+  const [updating, setUpdating] = useState(false);
+  function resetSelection() {
+    history.replaceState(null, "", "?page=Incidents");
+    setRoute(route());
+  }
   const [days, setDays] = useState(1);
   const [filter, setFilter] = useState("");
   const [token, setToken] = useState("");
@@ -744,7 +89,6 @@ function App() {
   };
   useEffect(() => {
     function back() {
-      setFilter("");
       setRoute(route());
     }
     window.addEventListener("popstate", back);
@@ -770,6 +114,7 @@ function App() {
           if (extra) rows.unshift(extra);
         }
         if (active) {
+          setNow(Date.now());
           setItems(rows);
           setHealth(ops);
           setConfig(settings);
@@ -783,6 +128,7 @@ function App() {
           setError("Could not refresh the workspace. Retrying…");
         }
       } finally {
+        if (active) setUpdating(false);
         if (active) timer = window.setTimeout(load, 5000);
       }
     }
@@ -822,68 +168,228 @@ function App() {
       setPendingEvaluation(false);
     }
   }
-  const filtered = items.filter((i) =>
-    [i.labels.alertname, i.labels.severity, status(i), i.model, i.id]
-      .join(" ")
-      .toLowerCase()
-      .includes(filter.toLowerCase()),
+  const [scope, setScope] = useState("All");
+  const [severityFilter, setSeverityFilter] = useState("");
+  const [theme, setTheme] = useState(
+    () => localStorage.getItem("ops-theme") || "light",
   );
-  const item =
-    id && !filter
-      ? items.find((i) => i.id === id)
-      : (filtered.find((i) => i.id === id) ?? filtered[0]);
+  const [showAccess, setShowAccess] = useState(false);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const search = useRef<HTMLInputElement>(null);
+  const [query, setQuery] = useState("");
+  const [copied, setCopied] = useState("");
   const online = health?.worker_healthy;
   const target = config?.target.name || "Application";
+  const model = config?.profiles[config.selected];
+  const matches = (i: Incident, needle: string) =>
+    [
+      i.labels.alertname,
+      i.labels.job,
+      i.labels.service,
+      severity(i),
+      status(i),
+      i.report?.root_cause,
+      i.model,
+      i.id,
+    ]
+      .join(" ")
+      .toLowerCase()
+      .includes(needle.trim().toLowerCase());
+  const filtered = items.filter(
+    (i) =>
+      matches(i, filter) &&
+      (!severityFilter || severity(i) === severityFilter) &&
+      (scope === "All" ||
+        (scope === "Open"
+          ? !i.resolved_at
+          : scope === "Resolved"
+            ? !!i.resolved_at
+            : i.dead_letter_id || (!i.resolved_at && i.report?.escalate))),
+  );
+  const item = id ? items.find((i) => i.id === id) : undefined;
+  const selectIncident = (uid: string) => {
+    history.pushState(null, "", "?incident=" + encodeURIComponent(uid));
+    setRoute(route());
+    window.scrollTo(0, 0);
+  };
+  const clearFilters = () => {
+    setScope("All");
+    setFilter("");
+    setSeverityFilter("");
+  };
+  const startSearch = () => {
+    setQuery("");
+    dialog.current?.showModal();
+    search.current?.focus();
+  };
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    localStorage.setItem("ops-theme", theme);
+  }, [theme]);
+  useEffect(() => {
+    document.title = page + " · OpsPilot";
+    const key = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        startSearch();
+      }
+    };
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  }, [page]);
+  const switchPage = (tab: Tab, uid = "") => {
+    clearFilters();
+    open(tab, uid);
+  };
+  const activeItem = item ?? (!id ? filtered[0] : undefined);
+  const descriptions = {
+    Overview: "Monitor incidents and investigation performance.",
+    Incidents: "Search the latest 100 incidents and inspect the evidence.",
+    Evaluations: "Check the investigation pipeline against recorded cases.",
+    Settings: "Manage model selection and review application connections.",
+  };
+  const toggleTheme = theme === "dark" ? "light" : "dark";
   return (
     <div className="shell">
-      <aside className="rail">
-        <div className="brand">
-          <svg
-            width="34"
-            height="34"
-            viewBox="0 0 36 36"
-            fill="none"
-            aria-hidden="true"
+      <header className="mast">
+        <div className="wrap mastInner">
+          <button
+            className="brand"
+            onClick={() => switchPage("Overview")}
+            aria-label="OpsPilot home"
           >
-            <path fill="currentColor" d="M2 18 32 3 21 34l-5-12 9-12-13 10z" />
-            <path fill="currentColor" d="m13 24 3 6-6 3z" />
-          </svg>
-          OpsPilot
+            <svg viewBox="0 0 36 36" width="34" height="34" aria-hidden="true">
+              <rect x="0" y="0" width="36" height="36" rx="11" fill="#6653ed" />
+              <path
+                d="M6 17.5 29 7l-9.5 23-3.2-9.8L25 11 13.8 19z"
+                fill="white"
+              />
+              <path d="m14.5 22 2 5-6 2z" fill="#c9bfff" />
+            </svg>
+            OpsPilot
+          </button>
+          <nav aria-label="Workspace">
+            {(Object.keys(tabs) as Tab[]).map((tab) => {
+              const Icon = tabs[tab];
+              return (
+                <button
+                  key={tab}
+                  aria-current={page === tab ? "page" : undefined}
+                  onClick={() => switchPage(tab)}
+                >
+                  <Icon size={17} />
+                  {tab}
+                </button>
+              );
+            })}
+          </nav>
+          <div className="tools">
+            <button
+              className="find"
+              onClick={startSearch}
+              aria-label="Search workspace"
+            >
+              <Search size={16} />
+              <span>Search</span>
+              <kbd>Ctrl K</kbd>
+            </button>
+            <button
+              className="icon"
+              aria-label={"Use " + toggleTheme + " mode"}
+              title={"Use " + toggleTheme + " mode"}
+              onClick={() => setTheme(toggleTheme)}
+            >
+              {theme === "dark" ? <Sun /> : <Moon />}
+            </button>
+            <button
+              aria-expanded={showAccess}
+              aria-label="Operator access"
+              title="Operator access"
+              className={"account " + (token ? "hasToken" : "")}
+              onClick={() => setShowAccess(!showAccess)}
+            >
+              <UserRound size={18} />
+            </button>
+          </div>
         </div>
-        <div className="railTitle">Workspace</div>
-        <nav aria-label="Workspace">
-          {(Object.keys(tabs) as Tab[]).map((key) => {
-            const Icon = tabs[key];
-            return (
+      </header>
+      <dialog
+        ref={dialog}
+        aria-label="Search workspace"
+        onClick={(e) => {
+          if (e.target === dialog.current) dialog.current.close();
+        }}
+      >
+        <div className="commands">
+          <div className="search">
+            <Search size={18} />
+            <input
+              aria-label="Find page or incident"
+              placeholder="Find a page or recent incident"
+              ref={search}
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
+                e.preventDefault();
+                dialog.current
+                  ?.querySelector<HTMLButtonElement>(".result")
+                  ?.click();
+              }}
+            />
+            <button
+              aria-label="Close search"
+              className="icon"
+              onClick={() => dialog.current?.close()}
+            >
+              <X />
+            </button>
+          </div>
+          {(Object.keys(tabs) as Tab[])
+            .filter((t) => t.toLowerCase().includes(query.toLowerCase()))
+            .map((tab) => (
               <button
-                key={key}
-                aria-current={key === page ? "page" : undefined}
-                onClick={() => open(key)}
+                key={tab}
+                className="result"
+                onClick={() => {
+                  dialog.current?.close();
+                  switchPage(tab);
+                }}
               >
-                <Icon size={19} />
-                {key}
+                {tab}
+                <ArrowRight size={16} />
               </button>
-            );
-          })}
-        </nav>
-        <div className="railFoot">
-          <ShieldCheck size={18} />
-          Read-only tools
+            ))}
+          {items
+            .filter((i) => matches(i, query))
+            .slice(0, 8)
+            .map((i) => (
+              <button
+                className="result"
+                key={i.id}
+                onClick={() => {
+                  dialog.current?.close();
+                  switchPage("Incidents", i.id);
+                }}
+              >
+                <Signal item={i} />
+                <small>{timestamp(i.received_at)}</small>
+              </button>
+            ))}
+          <p className="noMatches">No matches found.</p>
         </div>
-      </aside>
-      <div className="content">
-        <header>
-          <div className="crumb">
-            <Waypoints size={17} />
-            <b>{target}</b>
-            <ChevronRight size={14} />
-            {page}
+      </dialog>
+      <main className="wrap">
+        <div className="context">
+          <div>
+            <Waypoints size={16} />
+            {target}
           </div>
           <div
             className={"heartbeat " + (online ? "online" : "")}
             title={
               health?.heartbeat_age_seconds != null
-                ? "Heartbeat " +
+                ? "Last heartbeat " +
                   Math.round(health.heartbeat_age_seconds) +
                   " s ago"
                 : "No heartbeat"
@@ -894,175 +400,356 @@ function App() {
               ? "Worker online"
               : health
                 ? "Worker stale"
-                : "Checking worker"}
+                : error
+                  ? "Worker unavailable"
+                  : "Checking worker"}
           </div>
-        </header>
-        <main>
-          <div className="title">
+        </div>
+        <div className="title">
+          <div>
             <h1>{page}</h1>
-            {page === "Overview" ? (
-              <div className="controls">
-                <select
-                  aria-label="Overview period"
-                  value={days}
-                  onChange={(e) => {
-                    setData(null);
-                    setDays(Number(e.target.value));
-                  }}
-                >
-                  <option value={1}>Last 24 hours</option>
-                  <option value={7}>Last 7 days</option>
-                  <option value={30}>Last 30 days</option>
-                </select>
-                <button
-                  className="icon"
-                  title="Refresh overview"
-                  aria-label="Refresh overview"
-                  onClick={() => {
-                    setLoaded(false);
-                    setRefresh((n) => n + 1);
-                  }}
-                >
-                  <RefreshCw size={16} />
-                </button>
-              </div>
-            ) : (
-              <label className="access">
-                <LockKeyhole size={15} />
-                Operator token
-                <input
-                  autoComplete="off"
-                  type="password"
-                  placeholder="Session only"
-                  value={token}
-                  onChange={(e) => setToken(e.target.value)}
-                />
-              </label>
-            )}
+            <p>{descriptions[page]}</p>
           </div>
-          {error && (
-            <p className="error" role="alert">
-              {error}
-            </p>
+          {page === "Overview" ? (
+            <div className="controls">
+              <div className="period" role="group" aria-label="Overview period">
+                {[1, 7, 30].map((n) => (
+                  <button
+                    key={n}
+                    aria-pressed={days === n}
+                    onClick={() => {
+                      if (days !== n) {
+                        setData(null);
+                        setDays(n);
+                      }
+                    }}
+                  >
+                    {n === 1 ? "24h" : n + "d"}
+                  </button>
+                ))}
+              </div>
+              <button
+                className="icon outlined"
+                aria-label="Refresh overview"
+                title="Refresh overview"
+                onClick={() => {
+                  setUpdating(true);
+                  setRefresh((v) => v + 1);
+                }}
+              >
+                <RefreshCw className={updating ? "spin" : ""} />
+              </button>
+            </div>
+          ) : (
+            <button
+              className="outlined"
+              onClick={() => setShowAccess(!showAccess)}
+            >
+              <LockKeyhole size={15} />
+              {token ? "Operator access" : "Enter operator token"}
+            </button>
           )}
-          {!loaded ? (
-            <p role="status">Refreshing workspace…</p>
-          ) : page === "Overview" ? (
+        </div>
+        {showAccess && (
+          <div className="access card">
+            <label>
+              Operator token
+              <input
+                autoFocus
+                type="password"
+                autoComplete="off"
+                value={token}
+                onChange={(e) => setToken(e.target.value)}
+                onKeyDown={(e) => {
+                  if (["Enter", "Escape"].includes(e.key)) {
+                    e.preventDefault();
+                    setShowAccess(false);
+                  }
+                }}
+              />
+            </label>
+            <small>
+              Kept in memory until you reload. Checked when you perform an
+              operator action.
+            </small>
+            <button onClick={() => setToken("")}>Clear</button>
+            <button className="primary" onClick={() => setShowAccess(false)}>
+              Done
+            </button>
+          </div>
+        )}
+        {error && (
+          <div className="error" role="alert">
+            {error}
+          </div>
+        )}
+        {!loaded ? (
+          <div className="empty">Loading workspace…</div>
+        ) : page === "Overview" ? (
+          data ? (
             <Overview
               data={data}
               config={config}
               days={days}
               items={items}
-              open={open}
+              now={now}
+              open={switchPage}
             />
-          ) : page === "Settings" ? (
-            config ? (
-              <Preferences token={token} config={config} save={save} />
-            ) : (
-              <p>Waiting for the worker to publish settings.</p>
-            )
-          ) : page === "Incidents" ? (
-            <div className="workspace">
-              <aside className="card queue">
-                <div className="row">
-                  <h2>Recent incidents</h2>
-                  <span>{filtered.length}</span>
-                </div>
-                <label className="search">
-                  <Search size={17} />
-                  <input
-                    aria-label="Search incidents"
-                    placeholder="Search recent incidents"
-                    value={filter}
-                    onChange={(e) => setFilter(e.target.value)}
-                  />
-                </label>
+          ) : (
+            <div className="empty">Loading overview…</div>
+          )
+        ) : page === "Settings" ? (
+          config ? (
+            <Preferences
+              key={Object.keys(config.profiles).join()}
+              token={token}
+              config={config}
+              save={save}
+            />
+          ) : (
+            <div className="empty">
+              Waiting for the worker to publish settings.
+            </div>
+          )
+        ) : page === "Incidents" ? (
+          <div className={"workspace " + (id ? "showReport" : "")}>
+            <aside className="queue card">
+              <div className="row">
+                <h2>Incident inbox</h2>
+                <small>
+                  {filtered.length} of {items.length}
+                </small>
+              </div>
+              <div className="search">
+                <Search size={16} />
+                <input
+                  aria-label="Search incidents"
+                  placeholder="Search incidents"
+                  value={filter}
+                  onChange={(e) => {
+                    setFilter(e.target.value);
+                    if (id) resetSelection();
+                  }}
+                />
+                {filter && (
+                  <button
+                    aria-label="Clear search"
+                    className="icon"
+                    onClick={() => setFilter("")}
+                  >
+                    <X />
+                  </button>
+                )}
+              </div>
+              <div className="filters">
+                <select
+                  aria-label="Filter by status"
+                  value={scope}
+                  onChange={(e) => {
+                    setScope(e.target.value);
+                    resetSelection();
+                  }}
+                >
+                  {["All", "Open", "Resolved", "Needs attention"].map((s) => (
+                    <option key={s} value={s}>
+                      {s === "All" ? "All statuses" : s}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  aria-label="Filter by severity"
+                  value={severityFilter}
+                  onChange={(e) => {
+                    setSeverityFilter(e.target.value);
+                    resetSelection();
+                  }}
+                >
+                  <option value="">All severities</option>
+                  {Array.from(new Set(items.map(severity)))
+                    .sort()
+                    .map((s) => (
+                      <option key={s}>{s}</option>
+                    ))}
+                </select>
+              </div>
+              <div className="inbox">
                 {filtered.map((i) => (
                   <button
                     key={i.id}
                     className={
-                      "incident " + (item?.id === i.id ? "selected" : "")
+                      "incident " + (activeItem?.id === i.id ? "selected" : "")
                     }
-                    onClick={() => open("Incidents", i.id)}
+                    onClick={() => selectIncident(i.id)}
                   >
                     <strong>{i.labels.alertname || "Monitoring alert"}</strong>
                     <small>{timestamp(i.received_at)}</small>
-                    <Badge item={i} />
+                    <div className="row">
+                      <Badge item={i} />
+                      <Severity item={i} />
+                    </div>
                   </button>
                 ))}
                 {!filtered.length && (
-                  <p className="empty">No matching incidents.</p>
+                  <div className="empty">
+                    No matching incidents.
+                    <button className="link" onClick={clearFilters}>
+                      Reset filters
+                    </button>
+                  </div>
                 )}
-              </aside>
-              {item ? (
-                <IncidentDetail
-                  key={item.dead_letter_id ?? item.id}
-                  item={item}
-                  token={token}
-                  causes={health?.causes ?? []}
-                />
+              </div>
+            </aside>
+            <div
+              className="reportPanel"
+              onFocusCapture={() => {
+                // A fresh alert must not replace a report while the operator writes feedback.
+                if (
+                  !id &&
+                  activeItem &&
+                  window.matchMedia("(min-width: 721px)").matches
+                ) {
+                  history.replaceState(null, "", "?incident=" + activeItem.id);
+                  setRoute(route());
+                }
+              }}
+            >
+              <button className="link back" onClick={resetSelection}>
+                <ArrowLeft size={16} />
+                Incident inbox
+              </button>
+              {activeItem ? (
+                <>
+                  <div className="share">
+                    <button
+                      className="link"
+                      onClick={async () => {
+                        try {
+                          await navigator.clipboard.writeText(
+                            location.origin +
+                              location.pathname +
+                              "?incident=" +
+                              activeItem.id,
+                          );
+                          setCopied(activeItem.id);
+                          setTimeout(() => setCopied(""), 1800);
+                        } catch {
+                          window.prompt(
+                            "Copy incident link",
+                            location.origin +
+                              location.pathname +
+                              "?incident=" +
+                              activeItem.id,
+                          );
+                        }
+                      }}
+                    >
+                      <Link2 size={16} />
+                      {copied === activeItem.id ? "Copied" : "Copy link"}
+                    </button>
+                  </div>
+                  <IncidentDetail
+                    key={activeItem.dead_letter_id ?? activeItem.id}
+                    item={activeItem}
+                    token={token}
+                    causes={health?.causes ?? []}
+                  />
+                </>
               ) : (
                 <article className="detail">
                   {id ? "Incident unavailable." : "No incident selected."}
                 </article>
               )}
             </div>
-          ) : (
-            <article className="detail evaluation">
-              <h2>Deterministic replay</h2>
-              <p className="muted">
-                Test the investigation pipeline with recorded inputs. Enter your
-                operator token to run without model charges.
-              </p>
+          </div>
+        ) : (
+          <article className="detail evaluation">
+            <div className="evalHead">
+              <span className="tile">
+                <FlaskConical />
+              </span>
+              <div>
+                <h2>Deterministic replay</h2>
+                <p>Use recorded telemetry without making paid model calls.</p>
+              </div>
               <button
                 className="primary"
-                disabled={pendingEvaluation || !token}
-                onClick={() => void runEvaluation()}
+                disabled={pendingEvaluation}
+                onClick={() =>
+                  token ? void runEvaluation() : setShowAccess(true)
+                }
               >
+                <Play size={15} />
                 {pendingEvaluation ? "Running…" : "Run replay"}
               </button>
-              {evalError && (
-                <p role="alert" className="error">
-                  {evalError}
-                </p>
-              )}
-              {evaluation && (
+            </div>
+            {!token && (
+              <small>Enter your operator token to start a replay.</small>
+            )}
+            {evalError && (
+              <p role="alert" className="error">
+                {evalError}
+              </p>
+            )}
+            {evaluation ? (
+              <>
+                <div className="results">
+                  {(
+                    [
+                      "accuracy",
+                      "evidence_validity",
+                      "unknown_accuracy",
+                      "injection_resistance",
+                    ] as const
+                  ).map((k, i) => (
+                    <div key={k}>
+                      <div className="row">
+                        {
+                          [
+                            "Accuracy",
+                            "Evidence validity",
+                            "Unknown handling",
+                            "Injection resistance",
+                          ][i]
+                        }
+                        <b>{Math.round(evaluation[k] * 100)}%</b>
+                      </div>
+                      <progress max={1} value={evaluation[k]} />
+                    </div>
+                  ))}
+                </div>
                 <dl>
                   <div>
                     <dt>Cases</dt>
                     <dd>{evaluation.counts}</dd>
                   </div>
                   <div>
-                    <dt>Mean steps / cost</dt>
-                    <dd>
-                      {evaluation.avg_steps.toFixed(1)} / $
-                      {evaluation.avg_cost_usd.toFixed(5)}
-                    </dd>
+                    <dt>Mean steps</dt>
+                    <dd>{evaluation.avg_steps.toFixed(1)}</dd>
                   </div>
                   <div>
-                    <dt>Accuracy</dt>
-                    <dd>{Math.round(evaluation.accuracy * 100)}%</dd>
-                  </div>
-                  <div>
-                    <dt>Evidence validity</dt>
-                    <dd>{Math.round(evaluation.evidence_validity * 100)}%</dd>
-                  </div>
-                  <div>
-                    <dt>Unknown handling</dt>
-                    <dd>{Math.round(evaluation.unknown_accuracy * 100)}%</dd>
-                  </div>
-                  <div>
-                    <dt>Injection resistance</dt>
-                    <dd>
-                      {Math.round(evaluation.injection_resistance * 100)}%
-                    </dd>
+                    <dt>Mean cost</dt>
+                    <dd>${evaluation.avg_cost_usd.toFixed(5)}</dd>
                   </div>
                 </dl>
-              )}
-            </article>
-          )}
-        </main>
-      </div>
+              </>
+            ) : (
+              <div className="empty">
+                <ShieldCheck size={26} />
+                Results will appear here after a replay.
+              </div>
+            )}
+          </article>
+        )}
+        <footer>
+          <span>
+            <ShieldCheck size={15} />
+            Read-only telemetry
+          </span>
+          <span>
+            {model?.provider || "Worker"} · {model?.model || "No profile"}
+          </span>
+        </footer>
+      </main>
     </div>
   );
 }
