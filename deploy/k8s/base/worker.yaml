@@ -64,3 +64,33 @@ spec:
           initialDelaySeconds: 35
           timeoutSeconds: 4
           failureThreshold: 5
+      initContainers:
+      - image: opspilot:rehearsal
+        securityContext:
+          allowPrivilegeEscalation: false
+        resources:
+          requests:
+            cpu: 25m
+            memory: 48Mi
+          limits:
+            cpu: 500m
+            memory: 384Mi
+        name: wait-for-dependencies
+        command:
+        - .venv/bin/python
+        - /init/wait.py
+        - worker
+        env:
+        - name: DATABASE_URL
+          valueFrom:
+            secretKeyRef:
+              name: database
+              key: url
+        volumeMounts:
+        - name: startup
+          mountPath: /init
+          readOnly: true
+      volumes:
+      - name: startup
+        configMap:
+          name: startup

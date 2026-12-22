@@ -25,3 +25,6 @@ configMapGenerator:
 - name: routing
   files:
   - alertmanager.yml
+- name: startup
+  files:
+  - wait.py

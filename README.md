@@ -133,6 +133,39 @@ sanitized trace with its expected cause.
 Keep the entire `.opspilot-secrets` directory private. Only mount the webhook
 file into Alertmanager and the metrics file into Prometheus.
 
+## Disposable Kubernetes rehearsal
+
+On a Docker host with kind, kubectl and Python 3.12, use a fresh cluster
+and a new capture directory. Allow the runner to use loopback port 18000.
+
+```sh
+(
+  set -eu
+  kind create cluster --name rehearsal --wait 120s
+  trap 'kind delete cluster --name rehearsal' EXIT
+  docker build -t opspilot:rehearsal .
+  docker build -t opspilot-lab:rehearsal -f deploy/k8s/lab/Dockerfile .
+  kind load docker-image --name rehearsal opspilot:rehearsal opspilot-lab:rehearsal
+  REVISION=$(git rev-parse HEAD) python3 deploy/k8s/rehearse.py kind /tmp/opspilot-trials --context kind-rehearsal
+)
+```
+
+The runner creates and deletes its own namespace, generates temporary
+credentials, and uses replay. Prometheus scrapes bounded lab probes and
+a dedicated Redis dependency. Alertmanager sends real firing and resolved
+webhooks. Each of the nine probes, the Redis outage and the healthy control
+must yield the expected diagnosis. The runner then breaks readiness, rolls
+back the API and verifies that the incidents survive. Captures include
+alert-to-report and webhook-to-report times. Add `--repeat 3` for three
+rounds. These probes measure the investigation pipeline under controlled
+conditions. The Compose drills exercise the Messaging App itself.
+
+For a dedicated k3s sandbox import both tagged images into its container
+runtime, use `k3s` in place of `kind` in the Python command and specify
+that sandbox's context. Verify the CNI enforces NetworkPolicy. The runner
+uses ephemeral storage and removes the test namespace. The host and any
+cloud resources remain your responsibility.
+
 ## Model provider setup
 
 Compose and CI default to deterministic replay, which needs zero model
