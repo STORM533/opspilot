@@ -3,13 +3,13 @@
 import os
 
 import httpx
-from compose_rehearsal import API, compose, incident_list, wait_for
+from compose_rehearsal import API, compose, incident_list, operator_headers, wait_for
 
 
 def main() -> None:
     if os.getenv("GITHUB_ACTIONS") != "true" or os.getenv("OPSPILOT_LOKI_VOLUME") != "loki-ci":
         raise SystemExit("This exercise is for the disposable CI project only")
-    with httpx.Client(timeout=5) as client:
+    with httpx.Client(timeout=5, headers=operator_headers()) as client:
 
         def healthy() -> bool:
             return bool(client.get(f"{API}/operations").json()["worker_healthy"])

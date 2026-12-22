@@ -43,14 +43,17 @@ services:
 
   opspilot:
     <<: *opspilot-image
-    secrets: [webhook_secret]
+    secrets: [webhook_secret, metrics_secret, operator_secret]
     volumes:
       - ./target.json:/srv/opspilot/target.json:ro
     environment:
       OPSPILOT_TARGET: /srv/opspilot/target.json
       DATABASE_URL: *database-url
       ALERTMANAGER_WEBHOOK_SECRET_FILE: /run/secrets/webhook_secret
-      OPERATOR_TOKEN: ${OPERATOR_TOKEN:?Set OPERATOR_TOKEN in .env}
+      OPERATOR_TOKEN: ${OPERATOR_TOKEN:-}
+      OPERATOR_TOKENS: ${OPERATOR_TOKENS:-}
+      OPERATOR_TOKEN_FILE: /run/secrets/operator_secret
+      METRICS_TOKEN_FILE: /run/secrets/metrics_secret
     networks: [monitoring, investigations]
     ports:
       - "${OPSPILOT_BIND:-127.0.0.1}:${OPSPILOT_PORT:-8000}:8000"
@@ -110,7 +113,11 @@ services:
 
 secrets:
   webhook_secret:
-    file: ./.webhook-secret
+    file: ./.opspilot-secrets/webhook
+  metrics_secret:
+    file: ./.opspilot-secrets/metrics
+  operator_secret:
+    file: ./.opspilot-secrets/operator
 
 networks:
   investigations:

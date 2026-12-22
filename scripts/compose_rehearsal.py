@@ -23,6 +23,11 @@ SCENARIOS = {
 }
 
 
+def operator_headers() -> dict[str, str]:
+    token = os.getenv("OPERATOR_TOKEN") or (ROOT / ".opspilot-secrets/operator").read_text().strip()
+    return {"Authorization": f"Bearer {token}"}
+
+
 def compose(*args: str) -> str:
     return subprocess.check_output(
         ["docker", "compose", "--project-name", "opspilot-demo", *args],
@@ -46,7 +51,7 @@ def wait_for[T](check: Callable[[], T], description: str, timeout: int = 100) ->
 
 
 def incident_list(client: httpx.Client) -> list[dict[str, Any]]:
-    response = client.get(f"{API}/incidents")
+    response = client.get(f"{API}/incidents", headers=operator_headers())
     response.raise_for_status()
     return list(response.json())
 
@@ -121,7 +126,7 @@ def main(scenario: str, output: Path | None) -> None:
             incident = wait_for(diagnosed, f"{scenario} outage investigation")
             assert incident is not None
             incident_id = incident["id"]
-            trace = client.get(f"{API}/runs/{incident_id}/trace").json()
+            trace = client.get(f"{API}/runs/{incident_id}/trace", headers=operator_headers()).json()
             tools = {entry["tool"] for entry in trace}
             assert "metrics" in tools
             if incident["provider"] == "replay":
@@ -130,7 +135,9 @@ def main(scenario: str, output: Path | None) -> None:
             compose("start", target)
 
         wait_for(
-            lambda: client.get(f"{API}/incidents/{incident_id}").json()["resolved_at"],
+            lambda: client.get(f"{API}/incidents/{incident_id}", headers=operator_headers()).json()[
+                "resolved_at"
+            ],
             "Alertmanager resolution",
         )
         if output:

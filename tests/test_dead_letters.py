@@ -61,16 +61,17 @@ def test_poison_job_and_concurrent_redrive(
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=main.app), base_url="http://localhost"
         ) as client:
+            headers = {"Authorization": "Bearer test"}
             path = f"/incidents/{identifier}"
             await worker.investigate({}, str(identifier))
-            assert (await client.get(path)).json()["run_status"] == "queued"
+            assert (await client.get(path, headers=headers)).json()["run_status"] == "queued"
             await worker.investigate({}, str(identifier))
             await worker.investigate({}, str(identifier))
             assert failure.await_count == 2
-            incident = (await client.get(path)).json()
+            incident = (await client.get(path, headers=headers)).json()
             assert incident["report"]["escalate"] and "DO_NOT_LOG" not in str(incident)
             assert (await client.get("/dead-letters")).status_code == 401
-            headers = {"Authorization": "Bearer test"}
+            monkeypatch.setenv("METRICS_TOKEN", "scraper")
             review = await client.post(
                 f"{path}/feedback", headers=headers, json={"verdict": "correct"}
             )
@@ -80,7 +81,10 @@ def test_poison_job_and_concurrent_redrive(
             ).json()
             entry = next(e for e in entries if e["run_id"] == str(identifier))
             assert entry["attempts"] == 2 and entry["id"] == incident["dead_letter_id"]
-            assert "opspilot_dead_letters" in (await client.get("/metrics")).text
+            assert (
+                "opspilot_dead_letters"
+                in (await client.get("/metrics", headers={"Authorization": "Bearer scraper"})).text
+            )
             retry = f"/dead-letters/{entry['id']}/retry"
             assert (await client.post(retry)).status_code == 401
             async with db.connect() as c:
@@ -89,7 +93,7 @@ def test_poison_job_and_concurrent_redrive(
                 )
             replies = await asyncio.gather(*(client.post(retry, headers=headers) for _ in range(4)))
             assert sorted(r.status_code for r in replies) == [202, 409, 409, 409]
-            queued = (await client.get(path)).json()
+            queued = (await client.get(path, headers=headers)).json()
             assert queued["run_status"] == "queued" and queued["dead_letter_id"] is None
             assert queued["report"] is None
             async with db.begin() as c:

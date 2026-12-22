@@ -19,7 +19,9 @@ export function IncidentDetail({
   useEffect(() => {
     if (!report) return;
     let cancelled = false;
-    request<ToolResult[]>("/runs/" + item.id + "/trace")
+    request<ToolResult[]>("/runs/" + item.id + "/trace", {
+      headers: { Authorization: "Bearer " + token },
+    })
       .then((results) => {
         if (!cancelled) setTrace(results);
       })

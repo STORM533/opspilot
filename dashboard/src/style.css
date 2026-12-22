@@ -1346,3 +1346,41 @@ dialog::backdrop {
     animation: none !important;
   }
 }
+.signin {
+  display: grid;
+  place-items: center;
+  min-height: 95dvh;
+  padding: 18px;
+  background: radial-gradient(ellipse at top, var(--tint), transparent 65%);
+}
+.signin form {
+  width: min(100%, 420px);
+  padding: clamp(20px, 5vw, 34px);
+  display: grid;
+  gap: 16px;
+}
+.signin h1 {
+  font-size: 26px;
+}
+.signin p {
+  color: var(--soft);
+}
+.signin input {
+  width: 100%;
+  display: block;
+  margin-top: 6px;
+  font-size: 16px;
+}
+.signin button {
+  padding: 13px;
+}
+.signin .tile {
+  width: 44px;
+  height: 44px;
+}
+.audit .row {
+  flex-wrap: wrap;
+}
+.audit .row h2 {
+  margin-bottom: 0;
+}

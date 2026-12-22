@@ -26,6 +26,7 @@ import {
   Signal,
   Summary,
   Tab,
+  read,
   request,
   severity,
   status,
@@ -35,6 +36,7 @@ import {
 import { IncidentDetail } from "./IncidentDetail";
 import { Preferences } from "./Preferences";
 import { Overview } from "./Overview";
+import { SignIn, Session } from "./Access";
 import "./style.css";
 function route() {
   const query = new URLSearchParams(location.search);
@@ -49,6 +51,26 @@ function route() {
   };
 }
 function App() {
+  const [session, setSession] = useState<Session | null>(null);
+  useEffect(() => {
+    const lock = () => setSession(null);
+    const restore = (e: PageTransitionEvent) => {
+      if (e.persisted) lock();
+    };
+    window.addEventListener("opspilot:unauthorized", lock);
+    window.addEventListener("pageshow", restore);
+    return () => {
+      window.removeEventListener("opspilot:unauthorized", lock);
+      window.removeEventListener("pageshow", restore);
+    };
+  }, []);
+  return session ? (
+    <Workspace {...session} lock={() => setSession(null)} />
+  ) : (
+    <SignIn enter={setSession} />
+  );
+}
+function Workspace({ token, actor, lock }: Session & { lock: () => void }) {
   const [{ page, id }, setRoute] = useState(route);
   const [now, setNow] = useState(Date.now);
   const [updating, setUpdating] = useState(false);
@@ -58,7 +80,7 @@ function App() {
   }
   const [days, setDays] = useState(1);
   const [filter, setFilter] = useState("");
-  const [token, setToken] = useState("");
+
   const [config, setConfig] = useState<Settings | null>(null);
   const [data, setData] = useState<Summary | null>(null);
   const [items, setItems] = useState<Incident[]>([]);
@@ -100,16 +122,17 @@ function App() {
     async function load() {
       try {
         const [rows, ops, settings, summary] = await Promise.all([
-          request<Incident[]>("/incidents?limit=100"),
-          request<NonNullable<typeof health>>("/operations"),
-          request<Settings>("/settings").catch(() => null),
+          read<Incident[]>("/incidents?limit=100", token),
+          read<NonNullable<typeof health>>("/operations", token),
+          read<Settings>("/settings", token).catch(() => null),
           page === "Overview"
-            ? request<Summary>("/overview?days=" + days)
+            ? read<Summary>("/overview?days=" + days, token)
             : null,
         ]);
         if (id && !rows.some((i) => i.id === id)) {
-          const extra = await request<Incident>(
+          const extra = await read<Incident>(
             "/incidents/" + encodeURIComponent(id),
+            token,
           ).catch(() => null);
           if (extra) rows.unshift(extra);
         }
@@ -446,36 +469,17 @@ function App() {
               onClick={() => setShowAccess(!showAccess)}
             >
               <LockKeyhole size={15} />
-              {token ? "Operator access" : "Enter operator token"}
+              Operator access
             </button>
           )}
         </div>
         {showAccess && (
           <div className="access card">
-            <label>
-              Operator token
-              <input
-                autoFocus
-                type="password"
-                autoComplete="off"
-                value={token}
-                onChange={(e) => setToken(e.target.value)}
-                onKeyDown={(e) => {
-                  if (["Enter", "Escape"].includes(e.key)) {
-                    e.preventDefault();
-                    setShowAccess(false);
-                  }
-                }}
-              />
-            </label>
+            <strong>Signed in as {actor}</strong>
             <small>
-              Kept in memory until you reload. Checked when you perform an
-              operator action.
+              Your token stays in memory until you sign out or reload.
             </small>
-            <button onClick={() => setToken("")}>Clear</button>
-            <button className="primary" onClick={() => setShowAccess(false)}>
-              Done
-            </button>
+            <button onClick={lock}>Sign out</button>
           </div>
         )}
         {error && (
@@ -674,9 +678,7 @@ function App() {
               <button
                 className="primary"
                 disabled={pendingEvaluation}
-                onClick={() =>
-                  token ? void runEvaluation() : setShowAccess(true)
-                }
+                onClick={() => void runEvaluation()}
               >
                 <Play size={15} />
                 {pendingEvaluation ? "Running…" : "Run replay"}

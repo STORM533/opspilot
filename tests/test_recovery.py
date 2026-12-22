@@ -112,7 +112,7 @@ def test_feedback_roundtrip(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("OPERATOR_TOKEN", "fixture")
     headers = {"Authorization": "Bearer fixture"}
     with TestClient(app) as client:
-        assert client.get("/operations").status_code == 200
+        assert client.get("/operations", headers=headers).status_code == 200
         assert client.get("/feedback/cases").status_code == 401
         with psycopg.connect(
             url.set(drivername="postgresql").render_as_string(hide_password=False)
