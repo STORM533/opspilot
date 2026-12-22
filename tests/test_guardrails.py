@@ -51,8 +51,9 @@ def test_fallback_and_circuit(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(agent, "model_turn", turn)
     db = create_async_engine("postgresql+psycopg://localhost/unused")
-    for _ in range(2):
+    for category in ("ReadTimeout", None):
         run = asyncio.run(agent.run_investigation(db, INCIDENT, READER, mode="gemini"))
+        assert run.provider_error == category
         assert run.report and not run.degraded
     assert calls == ["primary", "backup", "backup"]
 

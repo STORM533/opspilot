@@ -110,6 +110,7 @@ async def evaluate(
         started = monotonic()
         previous_cost = 0.0
         previous_steps = previous_tokens = 0
+        provider_errors: list[str] = []
         for attempt in range(2):
             if mode != "replay":
                 retry_at = max(
@@ -128,6 +129,8 @@ async def evaluate(
                 mode=mode,
                 before_call=pace if rpm else None,
             )
+            if run.provider_error:
+                provider_errors.append(run.provider_error)
             if not (
                 run.degraded
                 and run.report
@@ -165,6 +168,7 @@ async def evaluate(
                 "seconds": round(monotonic() - started, 3),
                 "tokens": run.tokens + previous_tokens,
                 "retries": attempt,
+                "provider_errors": provider_errors,
                 "blocked": not run.degraded
                 and run.report.escalate
                 and run.report.root_cause == "unknown"

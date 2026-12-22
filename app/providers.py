@@ -45,6 +45,7 @@ async def complete(
     instructions: str,
     message: str,
     output_tokens: int,
+    schema: dict[str, Any],
 ) -> Completion:
     base_url = (
         (model_setting("LLM_BASE_URL") or DEFAULT_BASE_URLS.get(provider, "")).strip().rstrip("/")
@@ -83,6 +84,7 @@ async def complete(
                 "generationConfig": {
                     "maxOutputTokens": output_tokens,
                     "responseMimeType": "application/json",
+                    "responseJsonSchema": schema,
                 },
             },
         )
