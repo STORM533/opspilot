@@ -1,0 +1,132 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: opspilot
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: opspilot
+  template:
+    metadata:
+      labels:
+        app: opspilot
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: opspilot
+        image: opspilot:rehearsal
+        imagePullPolicy: IfNotPresent
+        resources:
+          requests:
+            cpu: 25m
+            memory: 48Mi
+          limits:
+            cpu: 500m
+            memory: 384Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+        env:
+        - name: DATABASE_URL
+          valueFrom:
+            secretKeyRef:
+              name: database
+              key: url
+        - name: OPERATOR_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: operator
+              key: token
+        - name: METRICS_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: metrics
+              key: token
+        - name: ALERTMANAGER_WEBHOOK_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: webhook
+              key: token
+        ports:
+        - containerPort: 8000
+        readinessProbe:
+          httpGet:
+            path: /readyz
+            port: 8000
+          periodSeconds: 5
+          timeoutSeconds: 3
+        livenessProbe:
+          httpGet:
+            path: /healthz
+            port: 8000
+          periodSeconds: 15
+          initialDelaySeconds: 35
+          timeoutSeconds: 4
+          failureThreshold: 5
+      initContainers:
+      - image: opspilot:rehearsal
+        securityContext:
+          allowPrivilegeEscalation: false
+        resources:
+          requests:
+            cpu: 25m
+            memory: 48Mi
+          limits:
+            cpu: 500m
+            memory: 384Mi
+        name: wait-for-dependencies
+        command:
+        - .venv/bin/python
+        - /init/wait.py
+        - opspilot
+        env:
+        - name: DATABASE_URL
+          valueFrom:
+            secretKeyRef:
+              name: database
+              key: url
+        volumeMounts:
+        - name: startup
+          mountPath: /init
+          readOnly: true
+      - name: migrate
+        image: opspilot:rehearsal
+        command:
+        - .venv/bin/alembic
+        - upgrade
+        - head
+        env:
+        - name: DATABASE_URL
+          valueFrom:
+            secretKeyRef:
+              name: database
+              key: url
+        resources:
+          requests:
+            cpu: 25m
+            memory: 48Mi
+          limits:
+            cpu: 500m
+            memory: 384Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+      volumes:
+      - name: startup
+        configMap:
+          name: startup
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: opspilot
+spec:
+  selector:
+    app: opspilot
+  ports:
+  - port: 8000

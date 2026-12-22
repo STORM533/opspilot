@@ -1,0 +1,96 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: worker
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: worker
+  template:
+    metadata:
+      labels:
+        app: worker
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: worker
+        image: opspilot:rehearsal
+        imagePullPolicy: IfNotPresent
+        resources:
+          requests:
+            cpu: 25m
+            memory: 48Mi
+          limits:
+            cpu: 500m
+            memory: 384Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+        command:
+        - .venv/bin/arq
+        - app.worker.WorkerSettings
+        env:
+        - name: DATABASE_URL
+          valueFrom:
+            secretKeyRef:
+              name: database
+              key: url
+        - name: LLM_PROVIDER
+          valueFrom:
+            configMapKeyRef:
+              name: runtime
+              key: LLM_PROVIDER
+        readinessProbe:
+          exec:
+            command:
+            - .venv/bin/python
+            - -c
+            - import os;os.kill(1,0)
+          periodSeconds: 5
+          timeoutSeconds: 3
+        livenessProbe:
+          exec:
+            command:
+            - .venv/bin/python
+            - -c
+            - import os;os.kill(1,0)
+          periodSeconds: 15
+          initialDelaySeconds: 35
+          timeoutSeconds: 4
+          failureThreshold: 5
+      initContainers:
+      - image: opspilot:rehearsal
+        securityContext:
+          allowPrivilegeEscalation: false
+        resources:
+          requests:
+            cpu: 25m
+            memory: 48Mi
+          limits:
+            cpu: 500m
+            memory: 384Mi
+        name: wait-for-dependencies
+        command:
+        - .venv/bin/python
+        - /init/wait.py
+        - worker
+        env:
+        - name: DATABASE_URL
+          valueFrom:
+            secretKeyRef:
+              name: database
+              key: url
+        volumeMounts:
+        - name: startup
+          mountPath: /init
+          readOnly: true
+      volumes:
+      - name: startup
+        configMap:
+          name: startup

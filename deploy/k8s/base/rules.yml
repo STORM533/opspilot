@@ -1,0 +1,24 @@
+groups:
+- name: rehearsal
+  rules:
+  - alert: LabPoolTimeouts
+    expr: opspilot_lab_pool_timeouts{job="opspilot-lab"} > 0 or opspilot_lab_decoy{job="opspilot-lab"} > 0
+  - alert: LabUnindexedScans
+    expr: opspilot_lab_unindexed_scans{job="opspilot-lab"} > 0
+  - alert: LabStorageFullErrors
+    expr: opspilot_lab_storage_full_errors{job="opspilot-lab"} > 0
+  - alert: LabStartupConfigErrors
+    expr: opspilot_lab_startup_config_errors{job="opspilot-lab"} > 0
+  - alert: LabRetainedAllocations
+    expr: opspilot_lab_retained_allocations{job="opspilot-lab"} > 0
+  - alert: LabCpuLimitHits
+    expr: opspilot_lab_cpu_limit_hits{job="opspilot-lab"} > 0
+  - alert: LabExpiredTlsErrors
+    expr: opspilot_lab_expired_tls_errors{job="opspilot-lab"} > 0
+  - alert: LabSocketOverflows
+    expr: opspilot_lab_socket_overflows{job="opspilot-lab"} > 0
+  - alert: LabUpstream429S
+    expr: opspilot_lab_upstream_429s{job="opspilot-lab"} > 0
+  - alert: MessagingRedisDown
+    expr: redis_up{job="messaging-api"} == 0
+    for: 4s

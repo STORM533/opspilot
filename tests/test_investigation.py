@@ -103,6 +103,9 @@ def test_model_adapter(
             }
         elif provider == "gemini":
             assert body["generationConfig"]["maxOutputTokens"] == 900
+            schema = body["generationConfig"]["responseJsonSchema"]
+            assert set(schema["required"]) == {"action", "report"}
+            assert "cause_code" in schema["$defs"]["Report"]["required"]
             data = {
                 "candidates": [{"content": {"parts": [{"text": content}]}}],
                 "usageMetadata": {

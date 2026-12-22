@@ -1,0 +1,21 @@
+global:
+  scrape_interval: 3s
+  scrape_timeout: 2500ms
+  evaluation_interval: 2s
+rule_files: [/config/rules.yml]
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ['alertmanager:9093']
+scrape_configs:
+  - job_name: opspilot-lab
+    static_configs:
+      - targets: ['lab:8080']
+  - job_name: messaging-api
+    static_configs:
+      - targets: ['lab:8080']
+  - job_name: opspilot
+    authorization:
+      credentials_file: /auth/token
+    static_configs:
+      - targets: ['opspilot:8000']

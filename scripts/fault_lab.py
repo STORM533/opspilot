@@ -95,7 +95,7 @@ async def sockets() -> int:
         return statuses.count("limited")
 
 
-def capture(directory: Path) -> list[dict[str, Any]]:
+def capture(directory: Path, only: str | None = None) -> list[dict[str, Any]]:
     rows = []
 
     def record(metric: str, value: int, cause: str, observation: str) -> None:
@@ -111,53 +111,59 @@ def capture(directory: Path) -> list[dict[str, Any]]:
             )
         )
 
-    pool = create_engine(
-        "sqlite://", poolclass=QueuePool, pool_size=1, max_overflow=0, pool_timeout=0.02
-    )
-    timeouts = 0
-    with pool.connect():
-        for _ in range(2):
-            try:
-                with pool.connect():
-                    pass
-            except PoolTimeout:
-                timeouts += 1
-    with pool.connect() as healthy:
-        control = int(healthy.exec_driver_sql("select 1").scalar() != 1)
-    pool.dispose()
-    record(
-        "pool_timeouts", timeouts, "pool_exhausted", "Single connection busy, checkout timed out"
-    )
-
-    with contextlib.closing(sqlite3.connect(":memory:")) as db:
-        db.execute("create table events (id integer)")
-        db.executemany("insert into events values (?)", ((i,) for i in range(5000)))
-        db.execute("create index lookup on events(id)")
-        ticks = []
-        db.set_progress_handler(lambda: ticks.append(1), 100)
-        db.execute("select * from events where id=404").fetchall()
-        indexed = len(ticks)
-        db.execute("drop index lookup")
-        ticks.clear()
-        db.execute("select * from events where id=404").fetchall()
-        record(
-            "unindexed_scans",
-            int(len(ticks) > indexed + 100),
-            "slow_query",
-            "Dropping the index added over 10,000 SQLite instructions",
+    control = 0
+    if only is None or only in ("pool_timeouts",):
+        pool = create_engine(
+            "sqlite://", poolclass=QueuePool, pool_size=1, max_overflow=0, pool_timeout=0.02
         )
-        db.execute("pragma max_page_count=32")
-        try:
-            db.execute("insert into events values (zeroblob(262144))")
-        except sqlite3.OperationalError as exc:
+        timeouts = 0
+        with pool.connect():
+            for _ in range(2):
+                try:
+                    with pool.connect():
+                        pass
+                except PoolTimeout:
+                    timeouts += 1
+        with pool.connect() as healthy:
+            control = int(healthy.exec_driver_sql("select 1").scalar() != 1)
+        pool.dispose()
+        record(
+            "pool_timeouts",
+            timeouts,
+            "pool_exhausted",
+            "Single connection busy, checkout timed out",
+        )
+
+    if only is None or only in ("unindexed_scans", "storage_full_errors"):
+        with contextlib.closing(sqlite3.connect(":memory:")) as db:
+            db.execute("create table events (id integer)")
+            db.executemany("insert into events values (?)", ((i,) for i in range(5000)))
+            db.execute("create index lookup on events(id)")
+            ticks = []
+            db.set_progress_handler(lambda: ticks.append(1), 100)
+            db.execute("select * from events where id=404").fetchall()
+            indexed = len(ticks)
+            db.execute("drop index lookup")
+            ticks.clear()
+            db.execute("select * from events where id=404").fetchall()
             record(
-                "storage_full_errors",
-                int(exc.sqlite_errorcode == sqlite3.SQLITE_FULL),
-                "disk_full",
-                "SQLite page quota refused a write",
+                "unindexed_scans",
+                int(len(ticks) > indexed + 100),
+                "slow_query",
+                "Dropping the index added over 10,000 SQLite instructions",
             )
-        else:
-            raise RuntimeError("Quota did not block write")
+            db.execute("pragma max_page_count=32")
+            try:
+                db.execute("insert into events values (zeroblob(262144))")
+            except sqlite3.OperationalError as exc:
+                record(
+                    "storage_full_errors",
+                    int(exc.sqlite_errorcode == sqlite3.SQLITE_FULL),
+                    "disk_full",
+                    "SQLite page quota refused a write",
+                )
+            else:
+                raise RuntimeError("Quota did not block write")
 
     def child(code: str, **env: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
@@ -169,62 +175,78 @@ def capture(directory: Path) -> list[dict[str, Any]]:
             timeout=5,
         )
 
-    startup = "import os; print(os.environ['SERVICE_CONFIG'])"
-    child(startup, SERVICE_CONFIG="ok").check_returncode()
-    failures = sum("KeyError: 'SERVICE_CONFIG'" in child(startup).stderr for _ in range(3))
-    record("startup_config_errors", failures, "bad_deploy", "New revision missing SERVICE_CONFIG")
-    memory = child("""import tracemalloc
+    if only is None or only in ("startup_config_errors",):
+        startup = "import os; print(os.environ['SERVICE_CONFIG'])"
+        child(startup, SERVICE_CONFIG="ok").check_returncode()
+        failures = sum("KeyError: 'SERVICE_CONFIG'" in child(startup).stderr for _ in range(3))
+        record(
+            "startup_config_errors", failures, "bad_deploy", "New revision missing SERVICE_CONFIG"
+        )
+    if only is None or only in ("retained_allocations",):
+        memory = child("""import tracemalloc
 tracemalloc.start()
 buffers=[]
 for _ in range(4):
     buffers.append(bytearray(1024*1024))
 print(tracemalloc.get_traced_memory()[0]//1048576)""")
-    record(
-        "retained_allocations",
-        int(memory.stdout),
-        "memory_growth",
-        "Retained MiB after four batches",
-    )
-    cpu = child(f"""import resource
+        record(
+            "retained_allocations",
+            int(memory.stdout),
+            "memory_growth",
+            "Retained MiB after four batches",
+        )
+    if only is None or only in ("cpu_limit_hits",):
+        cpu = child(f"""import resource
 resource.setrlimit({resource.RLIMIT_CPU}, (1,2))
 while True: pass""")
-    import signal
+        import signal
 
-    record(
-        "cpu_limit_hits",
-        int(cpu.returncode == -signal.SIGXCPU),
-        "cpu_saturation",
-        "Child received SIGXCPU after one CPU second",
-    )
-    record(
-        "expired_tls_errors",
-        expired_tls(directory),
-        "expired_certificate",
-        "Trusted test endpoint failed TLS verification with code 10",
-    )
-    record(
-        "socket_overflows",
-        asyncio.run(sockets()),
-        "websocket_spike",
-        "Loopback WebSocket admission limit reached",
-    )
-    with httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(429))) as client:
-        limited = sum(client.get("https://provider.invalid").status_code == 429 for _ in range(3))
-    record(
-        "upstream_429s",
-        limited,
-        "upstream_rate_limit",
-        "Mock provider returned 429 for three attempts",
-    )
-    rows.append(
-        dict(
-            alert="LabPoolTimeouts",
-            metric="pool_timeouts",
-            samples=[str(control)],
-            expected="unknown",
-            observation="Healthy control",
+        record(
+            "cpu_limit_hits",
+            int(cpu.returncode == -signal.SIGXCPU),
+            "cpu_saturation",
+            "Child received SIGXCPU after one CPU second",
         )
-    )
+    if only is None or only in ("expired_tls_errors",):
+        record(
+            "expired_tls_errors",
+            expired_tls(directory),
+            "expired_certificate",
+            "Trusted test endpoint failed TLS verification with code 10",
+        )
+    if only is None or only in ("socket_overflows",):
+        record(
+            "socket_overflows",
+            asyncio.run(sockets()),
+            "websocket_spike",
+            "Loopback WebSocket admission limit reached",
+        )
+    if only is None or only in ("upstream_429s",):
+        with httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(429))) as client:
+            limited = sum(
+                client.get("https://provider.invalid").status_code == 429 for _ in range(3)
+            )
+        record(
+            "upstream_429s",
+            limited,
+            "upstream_rate_limit",
+            "Mock provider returned 429 for three attempts",
+        )
+    if only == "healthy":
+        with contextlib.closing(sqlite3.connect(":memory:")) as db:
+            control = int(db.execute("select 1").fetchone() != (1,))
+    if only is None or only == "healthy":
+        rows.append(
+            dict(
+                alert="LabPoolTimeouts",
+                metric="pool_timeouts",
+                samples=[str(control)],
+                expected="unknown",
+                observation="Healthy control",
+            )
+        )
+    if only and only != "healthy":
+        return [row for row in rows if row["metric"] == only]
     return rows
 
 
