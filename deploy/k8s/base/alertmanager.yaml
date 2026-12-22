@@ -1,0 +1,78 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: alertmanager
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: alertmanager
+  template:
+    metadata:
+      labels:
+        app: alertmanager
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: alertmanager
+        image: prom/alertmanager:v0.28.1
+        imagePullPolicy: IfNotPresent
+        resources:
+          requests:
+            cpu: 25m
+            memory: 48Mi
+          limits:
+            cpu: 500m
+            memory: 128Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+        args:
+        - --config.file=/config/alertmanager.yml
+        - --storage.path=/alertmanager
+        - --cluster.listen-address=
+        ports:
+        - containerPort: 9093
+        readinessProbe:
+          httpGet:
+            path: /-/ready
+            port: 9093
+          periodSeconds: 5
+          timeoutSeconds: 3
+        livenessProbe:
+          httpGet:
+            path: /-/ready
+            port: 9093
+          periodSeconds: 15
+          initialDelaySeconds: 35
+          timeoutSeconds: 4
+          failureThreshold: 5
+        volumeMounts:
+        - name: config
+          mountPath: /config
+          readOnly: true
+        - name: auth
+          mountPath: /auth
+          readOnly: true
+      volumes:
+      - name: config
+        configMap:
+          name: routing
+      - name: auth
+        secret:
+          secretName: webhook
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: alertmanager
+spec:
+  selector:
+    app: alertmanager
+  ports:
+  - port: 9093

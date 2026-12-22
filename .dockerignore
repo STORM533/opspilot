@@ -15,3 +15,9 @@
 !dashboard/src/
 !dashboard/src/**
 !app/*.json
+!scripts/
+!scripts/fault_lab.py
+!deploy/
+!deploy/k8s/
+!deploy/k8s/lab/
+!deploy/k8s/lab/exporter.py

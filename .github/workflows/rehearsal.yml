@@ -1,0 +1,37 @@
+name: Kubernetes rehearsal
+on:
+  pull_request:
+    paths: ['deploy/k8s/**', 'scripts/fault_lab.py', '.github/workflows/rehearsal.yml', '.dockerignore']
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['deploy/k8s/**', 'scripts/fault_lab.py', '.github/workflows/rehearsal.yml', '.dockerignore']
+permissions:
+  contents: read
+jobs:
+  kind:
+    runs-on: ubuntu-latest
+    timeout-minutes: 24
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Create disposable cluster
+        run: |
+          kind create cluster --name rehearsal --wait 120s
+          kubectl kustomize deploy/k8s/k3s | kubectl apply --dry-run=client -f - >/dev/null
+      - name: Build and load both images
+        run: |
+          docker build -t opspilot:rehearsal .
+          docker build -f deploy/k8s/lab/Dockerfile -t opspilot-lab:rehearsal .
+          kind load docker-image --name rehearsal opspilot:rehearsal opspilot-lab:rehearsal
+      - name: Exercise alerting, investigations, recovery and rollback
+        run: REVISION="$GITHUB_SHA" python3 deploy/k8s/rehearse.py kind captures --context kind-rehearsal
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: kind-trials
+          path: captures/
+      - name: Remove disposable cluster
+        if: always()
+        run: kind delete cluster --name rehearsal
