@@ -32,12 +32,11 @@ if you have already configured secrets.
 ```sh
 cp -n target.example.json target.json
 cp -n .env.example .env
-test -s .webhook-secret || openssl rand -hex 32 > .webhook-secret
 chmod 600 .env
-chmod 644 .webhook-secret
+python3 scripts/setup_access.py
 ```
 
-1. In `.env`, set a unique random `OPERATOR_TOKEN`, `PROM_URL` and, if available,
+1. In `.env`, set `PROM_URL` and, if available,
    `LOKI_URL`. Use URLs reachable from the MCP container. For example,
    `PROM_URL=http://prometheus:9090` works on a shared Docker network.
    Keep both the checkout and the webhook secret private.
@@ -75,7 +74,7 @@ docker compose -f compose.standalone.yaml up -d --build
    `opspilot`. For Alertmanager running on the host, use the example below.
    For a container, attach it to the standalone monitoring network and use
    `http://opspilot:8000/webhooks/alertmanager`. Make the same webhook
-   secret file available to Alertmanager at the configured path.
+   secret file (`.opspilot-secrets/webhook`) available to Alertmanager at the configured path.
 
 ```yaml
 - name: opspilot
@@ -104,8 +103,7 @@ Use Docker Engine with Compose v2.24.4 or newer and keep the `opspilot` and `mes
 checkouts beside each other. Run from the OpsPilot checkout.
 
 ```sh
-openssl rand -hex 32 > .webhook-secret
-chmod 644 .webhook-secret
+python3 scripts/setup_access.py
 docker compose up -d --build
 ```
 
@@ -113,9 +111,9 @@ Open the [OpsPilot dashboard](http://127.0.0.1:8000),
 [Grafana](http://127.0.0.1:3001), or
 [Messaging App](http://127.0.0.1:8080). The Grafana dashboard
 **Messaging API Request Logs** accepts the `X-Request-Id` returned by
-`curl -i http://127.0.0.1:8080/health`. The default operator token for feedback
-and replay evaluations is `local-operator`. Configure ports and the operator
-token using the gitignored `.env` described in [the example](.env.example).
+`curl -i http://127.0.0.1:8080/health`. Sign in with the generated token from
+`.opspilot-secrets/operator`. Configure ports using the gitignored `.env`
+described in [the example](.env.example).
 
 Run the disposable Redis outage exercise after the stack starts. It checks
 one request from each API replica, waits for the real Prometheus alert and its
@@ -132,8 +130,8 @@ Add `--scenario mongo` or `--scenario replicas` to exercise those
 failure paths. Add `--output /tmp/opspilot-fixture.json` to save the
 sanitized trace with its expected cause.
 
-The webhook file must be readable by the two demo containers and is ignored
-by Git. Keep it in the local checkout.
+Keep the entire `.opspilot-secrets` directory private. Only mount the webhook
+file into Alertmanager and the metrics file into Prometheus.
 
 ## Model provider setup
 
@@ -153,7 +151,7 @@ endpoint. A fallback model uses the same provider and its own price settings.
 | `gemini` | Native Gemini generateContent API with a Gemini API key. |
 
 Use **Settings** to switch between replay and worker-configured models.
-Enter the operator token and save a selection. PostgreSQL retains the choice
+Sign in and save a selection. PostgreSQL retains the choice
 for future investigations. Existing investigations keep their original profile.
 Additional models can use different providers. For example, in `.env` add
 a local Chat Completions endpoint reachable from the worker.
@@ -176,7 +174,7 @@ An unexpected worker failure gets one automatic retry in replay mode. An
 interrupted live attempt goes straight to the dead-letter queue to avoid a
 second automatic charge. An uncertain diagnosis still goes to operator review.
 
-Open the failed incident, enter the operator token and choose **Retry investigation**
+Open the failed incident and choose **Retry investigation**
 after fixing the cause. This starts fresh on the same incident using the current
 provider and can consume quota. For API clients, use a bearer operator token with
 `GET /dead-letters` and `POST /dead-letters/{letter_id}/retry`. Only the first
@@ -238,8 +236,31 @@ the incident timeline.
 
 ## Security and operations
 
-The dashboard binds to local loopback. Alertmanager authenticates with a
-shared secret. Operator writes use the operator token. The worker invokes
+The dashboard binds to loopback. Before starting either stack, run
+`python3 scripts/setup_access.py`. This preserves existing files. Sign in
+using the value of `cat .opspilot-secrets/operator` in a private terminal.
+The browser holds it in memory until sign-out or reload. API clients send
+`Authorization: Bearer <token>`. Only the sign-in shell, static assets,
+`/healthz` and `/readyz` are public. Use HTTPS outside loopback.
+
+The API reads the generated operator, webhook and metrics files separately.
+Remove any old default operator token from `.env`. A nonempty `OPERATOR_TOKEN`
+overrides the operator file. Optional `OPERATOR_TOKENS` accepts a JSON object
+mapping additional operator names to distinct tokens. All operators have
+the same permissions. Use **Settings → Operator activity** to review sign-ins,
+denied access and actions. The audit records exclude request bodies and tokens.
+
+Run `python3 scripts/setup_access.py --rotate operator` to replace a generated
+credential. Substitute `webhook` or `metrics` for the machine credentials.
+Update any external consumers and recreate affected containers with
+`docker compose up -d --force-recreate` using the same Compose file as startup.
+Rotate environment overrides at their source.
+
+PostgreSQL tracks per-client IP limits per minute across API replicas.
+The limits are 300 reads, 30 writes, 5 evaluation runs, 120 webhook calls,
+60 scrapes and 12 denied requests. A 429 response includes `Retry-After`.
+
+The worker invokes
 fixed MCP tools with bounded arguments, and the tool service removes
 sensitive log fields before returning data. A dedicated forwarder reads the demo
 API containers' stdout, filters for HTTP request events and sends six

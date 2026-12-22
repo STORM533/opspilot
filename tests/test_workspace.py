@@ -89,7 +89,7 @@ def test_operator_settings(monkeypatch: pytest.MonkeyPatch) -> None:
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=main.app), base_url="http://localhost"
         ) as api:
-            settings = await api.get("/settings")
+            settings = await api.get("/settings", headers={"Authorization": "Bearer fixture"})
             assert (
                 "fixture-credential" not in settings.text and "private.invalid" not in settings.text
             )

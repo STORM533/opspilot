@@ -5,6 +5,13 @@ from fastapi.testclient import TestClient
 
 from app.main import app
 
+
+@pytest.fixture(autouse=True)
+def isolate_quota(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("app.main.admit", AsyncMock(return_value=0))
+    monkeypatch.setattr("app.main.database", lambda: object())
+
+
 client = TestClient(app)
 payload = {
     "version": "4",

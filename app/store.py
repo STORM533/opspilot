@@ -7,6 +7,7 @@ from arq.connections import ArqRedis
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
+from app.access import audit
 from app.agent import unknown
 from app.safety import clean_text
 
@@ -179,7 +180,7 @@ async def fail_attempt(db: AsyncEngine, run_id: UUID, lease: UUID) -> None:
             )
 
 
-async def retry_letter(db: AsyncEngine, letter_id: UUID) -> UUID | None:
+async def retry_letter(db: AsyncEngine, letter_id: UUID, actor: str) -> UUID | None:
     async with db.begin() as connection:
         run_id = await connection.scalar(
             text("""
@@ -201,6 +202,7 @@ async def retry_letter(db: AsyncEngine, letter_id: UUID) -> UUID | None:
             params,
         )
         await connection.execute(text("INSERT INTO outbox (run_id) VALUES (:id)"), params)
+        await audit(connection, actor, "investigation.retry", 202, str(run_id))
         return UUID(str(run_id))
 
 

@@ -52,11 +52,27 @@ export interface Evaluation {
   injection_resistance: number;
 }
 
+export function read<T>(url: string, token: string) {
+  return request<T>(url, { headers: { Authorization: "Bearer " + token } });
+}
+
 export async function request<T>(
   url: string,
   options?: RequestInit,
 ): Promise<T> {
-  const response = await fetch(url, options);
+  const response = await fetch(url, {
+    ...options,
+    cache: "no-store",
+    redirect: "error",
+  });
+  if (response.status === 401 || response.headers.has("WWW-Authenticate"))
+    window.dispatchEvent(new Event("opspilot:unauthorized"));
+  if (response.status === 429)
+    throw new Error(
+      "Rate limit reached. Try again in " +
+        (response.headers.get("Retry-After") || 60) +
+        " seconds.",
+    );
   if (!response.ok)
     throw new Error(
       response.status === 401 ? "Check the operator token." : "Request failed.",

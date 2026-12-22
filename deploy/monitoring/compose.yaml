@@ -8,6 +8,7 @@ x-opspilot-image: &opspilot-image
 
 services:
   prometheus:
+    secrets: [metrics_secret]
     networks: [container-metrics]
     volumes: !override
       - ./infra/monitoring/prometheus/rules.yml:/etc/prometheus/rules.yml:ro
@@ -107,11 +108,14 @@ services:
 
   opspilot:
     <<: *opspilot-image
-    secrets: [webhook_secret]
+    secrets: [webhook_secret, metrics_secret, operator_secret]
     environment:
       DATABASE_URL: *database-url
       ALERTMANAGER_WEBHOOK_SECRET_FILE: /run/secrets/webhook_secret
-      OPERATOR_TOKEN: ${OPERATOR_TOKEN:-local-operator}
+      OPERATOR_TOKEN: ${OPERATOR_TOKEN:-}
+      OPERATOR_TOKENS: ${OPERATOR_TOKENS:-}
+      OPERATOR_TOKEN_FILE: /run/secrets/operator_secret
+      METRICS_TOKEN_FILE: /run/secrets/metrics_secret
     networks: [monitoring, investigations]
     ports:
       - "127.0.0.1:${OPSPILOT_PORT:-8000}:8000"
@@ -163,7 +167,11 @@ services:
 
 secrets:
   webhook_secret:
-    file: ../opspilot/.webhook-secret
+    file: ../opspilot/.opspilot-secrets/webhook
+  metrics_secret:
+    file: ../opspilot/.opspilot-secrets/metrics
+  operator_secret:
+    file: ../opspilot/.opspilot-secrets/operator
 
 networks:
   container-metrics:

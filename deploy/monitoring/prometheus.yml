@@ -21,6 +21,8 @@ scrape_configs:
         refresh_interval: 5s
 
   - job_name: opspilot
+    authorization:
+      credentials_file: /run/secrets/metrics_secret
     static_configs:
       - targets: [opspilot:8000]
 

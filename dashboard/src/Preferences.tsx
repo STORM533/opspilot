@@ -1,3 +1,4 @@
+import { Audit } from "./Access";
 import { Bot, Radio, Waypoints } from "lucide-react";
 import { useState } from "react";
 import { Settings } from "./workspace";
@@ -138,6 +139,7 @@ export function Preferences({
             separately.
           </small>
         </article>
+        <Audit token={token} />
       </div>
     </div>
   );

@@ -1,12 +1,11 @@
 import logging
 import os
 from pathlib import Path
-from secrets import compare_digest
 from typing import Annotated, Any, Literal, get_args
 from uuid import UUID, uuid4
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, Response
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, HTTPException, Query, Request, Response
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from prometheus_client import (
     CONTENT_TYPE_LATEST,
@@ -17,7 +16,9 @@ from prometheus_client import (
 from pydantic import AwareDatetime, BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
+from starlette.middleware.base import RequestResponseEndpoint
 
+from app.access import admit, audit, identify
 from app.agent import Cause
 from app.config import database
 from app.evaluations import evaluate
@@ -25,7 +26,7 @@ from app.safety import clean_text
 from app.store import ingest, retry_letter
 from app.telemetry import ALERT_METRICS
 
-app = FastAPI()
+app = FastAPI(openapi_url=None)
 logger = logging.getLogger("uvicorn.error")
 
 
@@ -49,30 +50,74 @@ class Feedback(BaseModel):
     note: str = Field(default="", max_length=1000)
 
 
-def authenticate(authorization: Annotated[str | None, Header()] = None) -> None:
-    secret = os.getenv("ALERTMANAGER_WEBHOOK_SECRET")
-    secret_file = os.getenv("ALERTMANAGER_WEBHOOK_SECRET_FILE")
-    if secret_file:
+@app.middleware("http")
+async def protect(request: Request, call_next: RequestResponseEndpoint) -> Response:
+    path = str(request.scope["path"])
+    if path in {"/", "/healthz", "/readyz"} or path.startswith("/assets/"):
+        return await call_next(request)
+
+    client = request.client.host if request.client else "unknown"
+    try:
         try:
-            secret = Path(secret_file).read_text().strip()
-        except OSError as exc:
-            raise HTTPException(503, "Alert receiver is unconfigured") from exc
-    if not secret:
-        raise HTTPException(503, "Alert receiver is unconfigured")
-    if authorization is None or not compare_digest(
-        authorization.encode(), f"Bearer {secret}".encode()
-    ):
-        raise HTTPException(401, "Invalid webhook credentials")
+            actor, scope = identify(request)
+        except HTTPException as error:
+            if error.status_code != 401:
+                return JSONResponse({"detail": error.detail}, status_code=error.status_code)
+            actor, scope = "anonymous", "denied"
+        retry = await admit(database(), scope, client)
+        if retry:
+            return JSONResponse(
+                {"detail": "Too many requests"},
+                status_code=429,
+                headers={
+                    "Retry-After": str(retry),
+                    **({"WWW-Authenticate": "Bearer"} if scope == "denied" else {}),
+                },
+            )
+        if scope == "denied":
+            return JSONResponse(
+                {"detail": "Invalid credentials"},
+                status_code=401,
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        request.state.actor = actor
+        response = await call_next(request)
+        # Successful mutations are recorded inside the transaction that changes state.
+        # Limit metadata to the route template, never query strings or submitted values.
+        if scope in {"write", "replay"} or path in {
+            "/session",
+            "/feedback",
+            "/feedback/cases",
+            "/audit",
+            "/dead-letters",
+        }:
+            if not getattr(request.state, "audited", False):
+                route = getattr(request.scope.get("route"), "path", "unknown")
+                async with database().begin() as conn:
+                    await audit(conn, actor, f"{request.method} {route}", response.status_code)
+        response.headers["Cache-Control"] = "no-store"
+        return response
+    except SQLAlchemyError:
+        logger.error("Operator API storage unavailable")
+        return JSONResponse({"detail": "Storage unavailable"}, status_code=503)
 
 
-def operator(authorization: Annotated[str | None, Header()] = None) -> None:
-    secret = os.getenv("OPERATOR_TOKEN")
-    if (
-        not secret
-        or not authorization
-        or not compare_digest(authorization.encode(), f"Bearer {secret}".encode())
-    ):
-        raise HTTPException(401, "Operator token required")
+@app.get("/session")
+async def session(request: Request) -> dict[str, str]:
+    return {"actor": request.state.actor}
+
+
+@app.get("/audit")
+async def events(limit: Annotated[int, Query(ge=1, le=100)] = 50) -> list[dict[str, Any]]:
+    async with database().connect() as conn:
+        rows = await conn.execute(
+            text("""
+            SELECT id,occurred_at,actor,action,target,status
+            FROM operator_events ORDER BY id DESC LIMIT :limit
+        """),
+            {"limit": limit},
+        )
+        return [dict(row) for row in rows.mappings()]
 
 
 @app.get("/healthz")
@@ -112,8 +157,8 @@ async def settings() -> dict[str, Any]:
     return {**row.catalog, "selected": selected}
 
 
-@app.put("/settings", dependencies=[Depends(operator)])
-async def update_settings(choice: ModelChoice) -> dict[str, str]:
+@app.put("/settings")
+async def update_settings(choice: ModelChoice, request: Request) -> dict[str, str]:
     async with database().begin() as connection:
         saved = await connection.scalar(
             text("""
@@ -124,6 +169,8 @@ async def update_settings(choice: ModelChoice) -> dict[str, str]:
         )
         if not saved:
             raise HTTPException(409, "Profile unavailable")
+        await audit(connection, request.state.actor, "settings.profile", 200, choice.profile)
+        request.state.audited = True
     return {"selected": str(saved)}
 
 
@@ -231,7 +278,7 @@ async def metrics() -> Response:
     return Response(generate_latest(registry), media_type=CONTENT_TYPE_LATEST)
 
 
-@app.post("/webhooks/alertmanager", dependencies=[Depends(authenticate)])
+@app.post("/webhooks/alertmanager")
 async def receive_alert(group: AlertGroup) -> dict[str, int]:
     try:
         await ingest(database(), [alert.model_dump() for alert in group.alerts])
@@ -251,7 +298,7 @@ INCIDENT_QUERY = """
 """
 
 
-@app.get("/dead-letters", dependencies=[Depends(operator)])
+@app.get("/dead-letters")
 async def dead_letters(
     limit: Annotated[int, Query(ge=1, le=100)] = 50, offset: Annotated[int, Query(ge=0)] = 0
 ) -> list[dict[str, Any]]:
@@ -266,11 +313,12 @@ async def dead_letters(
         return [dict(row) for row in rows.mappings()]
 
 
-@app.post("/dead-letters/{letter_id}/retry", dependencies=[Depends(operator)], status_code=202)
-async def retry_dead_letter(letter_id: UUID) -> dict[str, UUID]:
-    run_id = await retry_letter(database(), letter_id)
+@app.post("/dead-letters/{letter_id}/retry", status_code=202)
+async def retry_dead_letter(letter_id: UUID, request: Request) -> dict[str, UUID]:
+    run_id = await retry_letter(database(), letter_id, request.state.actor)
     if run_id is None:
         raise HTTPException(409, "Dead letter unavailable or already retried")
+    request.state.audited = True
     return {"run_id": run_id}
 
 
@@ -315,10 +363,9 @@ async def trace(run_id: UUID) -> list[dict[str, Any]]:
 
 @app.post(
     "/incidents/{incident_id}/feedback",
-    dependencies=[Depends(operator)],
     status_code=201,
 )
-async def feedback(incident_id: UUID, data: Feedback) -> dict[str, UUID]:
+async def feedback(incident_id: UUID, data: Feedback, request: Request) -> dict[str, UUID]:
     identifier = uuid4()
     async with database().begin() as connection:
         written = await connection.scalar(
@@ -342,10 +389,14 @@ async def feedback(incident_id: UUID, data: Feedback) -> dict[str, UUID]:
         )
         if written is None:
             raise HTTPException(404, "Completed report not found")
+        await audit(
+            connection, request.state.actor, "feedback." + data.verdict, 201, str(incident_id)
+        )
+        request.state.audited = True
     return {"id": identifier}
 
 
-@app.get("/feedback", dependencies=[Depends(operator)])
+@app.get("/feedback")
 async def export_feedback() -> list[dict[str, Any]]:
     async with database().connect() as connection:
         result = await connection.execute(
@@ -359,7 +410,7 @@ async def export_feedback() -> list[dict[str, Any]]:
         return [dict(row) for row in result.mappings()]
 
 
-@app.get("/feedback/cases", dependencies=[Depends(operator)])
+@app.get("/feedback/cases")
 async def export_cases() -> list[dict[str, Any]]:
     """Only export the latest labelled review and minimal numeric telemetry."""
     async with database().connect() as connection:
@@ -401,7 +452,7 @@ async def export_cases() -> list[dict[str, Any]]:
     return cases
 
 
-@app.post("/evals/run", dependencies=[Depends(operator)])
+@app.post("/evals/run")
 async def run_evaluations() -> dict[str, Any]:
     return await evaluate("replay")
 

@@ -7,6 +7,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import httpx
+from compose_rehearsal import operator_headers
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -15,7 +16,7 @@ async def main() -> None:
     root_url = f"http://127.0.0.1:{os.getenv('OPSPILOT_PORT', '8000')}"
     token = os.getenv("ALERTMANAGER_WEBHOOK_SECRET")
     if not token:
-        token = (ROOT / ".webhook-secret").read_text().strip()
+        token = (ROOT / ".opspilot-secrets/webhook").read_text().strip()
     fingerprint = uuid4().hex
     name = f"DeliveryCheck-{fingerprint}"
     opened = datetime.now(UTC).replace(microsecond=0)
@@ -48,7 +49,7 @@ async def main() -> None:
         await deliver("resolved", opened)
         await deliver("firing", later)
         await deliver("resolved", opened)
-        response = await client.get("/incidents", params={"limit": 100})
+        response = await client.get("/incidents", headers=operator_headers(), params={"limit": 100})
         response.raise_for_status()
         episodes = sorted(
             (row for row in response.json() if row["labels"].get("alertname") == name),
